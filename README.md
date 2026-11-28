@@ -142,7 +142,22 @@ Release构建（`./gradlew assembleRelease`）会启用代码压缩与资源收�
 
 ## ⭐ Star 趋势
 
-[![Star History Chart](https://api.star-history.com/svg?repos=xjtu-dzhz/dzhz&type=Date)](https://star-history.com/#xjtu-dzhz/dzhz&Date)
+<a href="https://star-history.com/#xjtu-dzhz/dzhz&Date">
+  <picture>
+    <source
+      media="(prefers-color-scheme: dark)"
+      srcset="https://api.star-history.com/svg?repos=xjtu-dzhz/dzhz&type=Date&theme=dark"
+    />
+    <source
+      media="(prefers-color-scheme: light)"
+      srcset="https://api.star-history.com/svg?repos=xjtu-dzhz/dzhz&type=Date&theme=light"
+    />
+    <img
+      alt="Star History Chart"
+      src="https://api.star-history.com/svg?repos=xjtu-dzhz/dzhz&type=Date&theme=light"
+    />
+  </picture>
+</a>
 
 ### 🔢 访问计数器
 
