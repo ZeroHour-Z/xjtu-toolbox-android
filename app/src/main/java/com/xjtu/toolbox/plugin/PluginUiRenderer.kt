@@ -40,6 +40,7 @@ import com.xjtu.toolbox.plugin.api.UiTextColor
 import com.xjtu.toolbox.ui.components.SwitchPreference
 import com.xjtu.toolbox.ui.components.AppDropdownPreference
 import com.xjtu.toolbox.plugin.api.UiSelectNode
+import com.xjtu.toolbox.plugin.api.UiIconButtonNode
 import com.xjtu.toolbox.plugin.api.UiIconNode
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,6 +63,7 @@ import androidx.compose.runtime.remember
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.SinkFeedback
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -472,6 +474,35 @@ internal fun PluginUiTree(
                     MiuixTheme.colorScheme.onSurfaceVariantSummary
                 },
             )
+        }
+
+        is UiIconButtonNode -> {
+            val known = HomeIcons.semantic(node.name)
+            Box(
+                // clickable 一直挂着、把 enabled 传进去：停用时不光点不动，读屏也能读出「不可用」。
+                modifier = modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = SinkFeedback(),
+                        enabled = node.enabled,
+                        role = Role.Button,
+                        onClick = { onAction(node.actionId, null) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = known ?: PluginIconFallback,
+                    contentDescription = node.description.ifBlank { null },
+                    modifier = Modifier.size(node.sizeDp.dp),
+                    tint = when {
+                        !node.enabled -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        known == null -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        else -> MiuixTheme.colorScheme.primary
+                    },
+                )
+            }
         }
 
         is UiSelectNode -> AppDropdownPreference(
