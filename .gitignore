@@ -27,13 +27,10 @@ local.properties
 release.jks
 release.jks.b64
 keystore.properties
-# 反馈后端（飞书多维表格）凭据
+# 反馈后端地址的本地覆盖（baseUrl）
 feedback.properties
 # 小游戏全服榜的服务端地址覆盖，只在本地联调时用
 leaderboard.properties
-# 榜单禁止词表与内容安全凭据，只放在服务器上（公开词表等于给绕过者一张清单）
-server/leaderboard/banned.txt
-server/leaderboard/aliyun.env
 
 # ── AI 代理与工作区的本地文件 ──
 /AGENTS.md
@@ -43,9 +40,6 @@ server/leaderboard/aliyun.env
 /.github/copilot-instructions.md
 /.zcode/
 /.workbuddy/
-# 屁岱皮肤制作 Skill 独立维护在 yeliqin666/pidai-skin-maker，本地 clone 到这里使用
-/.agents/skills/pidai-skin-maker/
-/.claude/skills/pidai-skin-maker/
 
 # ── 本地参考与草稿 ──
 # miuix 源码副本（152MB，仅供查实现，App 走 Maven 依赖）
@@ -68,3 +62,6 @@ plan.md
 /tools/*
 !/tools/gen-qr-charset-tables.java
 !/tools/gen-campus-map.py
+
+# 示例插件的签名私钥（演示用，不进仓库）
+plugin/sample/signing/

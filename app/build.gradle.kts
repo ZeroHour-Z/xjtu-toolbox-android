@@ -1,4 +1,10 @@
 import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     alias(libs.plugins.android.application)
@@ -26,49 +32,34 @@ android {
         // Android 12 起可装；低于 Android 15 时玻璃特效统一退回朴素外观（见 GlassSupport），PDF 取文字不可用
         minSdk = 31
         targetSdk = 36
-        versionCode = 100
-        versionName = "6.2.2"
+        versionCode = 102
+        versionName = "6.3.0"
 
-        // 反馈后端（飞书多维表格）的凭据。优先读环境变量（CI），否则读
-        // 仓库根目录 feedback.properties（已 gitignore）。两者都没有时留空字符串——
-        // FeedbackApi.isConfigured 为 false，反馈页降级成 GitHub Issue。
-        //
-        // CI 用 GitHub Actions secrets，名字与 BuildConfig 字段一致：
-        // FEEDBACK_APP_ID / FEEDBACK_APP_SECRET / FEEDBACK_BASE_TOKEN /
-        // FEEDBACK_TABLE_SUBMIT / FEEDBACK_TABLE_REPLY。
-        // 也认旧写法 FEEDBACK_APPID（camelCase 键直接大写、没有下划线）。
-        //
-        // app_secret 终究是打进 APK 的，无法真正保密：这对凭据只有记录的检索与新增权限（没有删除），
-        // 拿到的人能读到两张表全部内容。反馈本来就会公开到 GitHub 日报，所以不再放联系方式。
+        // 插件系统的设备测试：样例 APK 作为 androidTest asset，见文件末尾的 preparePluginTestAssets
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 反馈后端地址（Cloudflare Worker + D1，服务端在 dzhz-server 的 services/feedback）。
+        // 公开地址、不是密钥，默认直接指到正式环境 api.dzhz.top/feedback；本地联调可用
+        // 环境变量 FEEDBACK_BASE_URL 或 feedback.properties 的 baseUrl 覆盖；置空则降级成 GitHub Issue。
         run {
             val fp = rootProject.file("feedback.properties")
             val props = Properties().apply { if (fp.exists()) fp.inputStream().use { load(it) } }
-            fun cfg(key: String): String {
-                val underscored = key.replace(Regex("([a-z])([A-Z])"), "$1_$2").uppercase()
-                val glued = key.uppercase()
-                listOf("FEEDBACK_$underscored", "FEEDBACK_$glued").distinct().forEach { name ->
-                    System.getenv(name)?.takeIf { it.isNotBlank() }?.let { return it }
-                }
-                return props.getProperty(key)?.trim().orEmpty()
-            }
-            buildConfigField("String", "FEEDBACK_APP_ID", "\"${cfg("appId")}\"")
-            buildConfigField("String", "FEEDBACK_APP_SECRET", "\"${cfg("appSecret")}\"")
-            buildConfigField("String", "FEEDBACK_BASE_TOKEN", "\"${cfg("baseToken")}\"")
-            buildConfigField("String", "FEEDBACK_TABLE_SUBMIT", "\"${cfg("tableSubmit")}\"")
-            buildConfigField("String", "FEEDBACK_TABLE_REPLY", "\"${cfg("tableReply")}\"")
+            val fbUrl = System.getenv("FEEDBACK_BASE_URL")?.trim()
+                ?: props.getProperty("baseUrl")?.trim()
+                ?: "https://api.dzhz.top/feedback"
+            buildConfigField("String", "FEEDBACK_BASE_URL", "\"$fbUrl\"")
 
-            // 小游戏全服榜的服务端地址（服务端见 Guochaoo/dzhz-server 的 services/leaderboard；
-            // 旧 Node 实现见本仓库 server/leaderboard）。
+            // 小游戏全服榜的服务端地址（服务端在独立仓库 Guochaoo/dzhz-server 的 services/leaderboard）。
             //
             // 新版本直连 Cloudflare Worker（api.dzhz.top/games/*）；老版本里写死的
-            // dzhz.zyxf.top/games 仍由老 Node 服务提供——实测客户端 HTTP 栈不跟随 307，
+            // dzhz.zyxf.top/games 已在源站返回 410 JSON 提示升级——实测客户端 HTTP 栈不跟随 307，
             // 所以不能靠重定向把老版本迁过去。
             //
             // 默认指向正式环境，这是公开地址、不是密钥，所以直接写在这里而不是塞进
             // 某个 properties 文件——CI 和普通克隆都该开箱即用。本地联调要指到自己的
             // 服务端时，用环境变量 LEADERBOARD_BASE_URL，或在仓库根建
             // leaderboard.properties（已 gitignore）写 baseUrl=http://127.0.0.1:8787/games
-            // （Worker 版 wrangler dev；旧 Node 版是 4100），配合 adb reverse tcp:<端口> tcp:<端口>。
+            // （Worker 版 wrangler dev），配合 adb reverse tcp:8787 tcp:8787。
             //
             // 置成空字符串 = 整块排行榜功能从界面上消失（Leaderboard.enabled 为 false）。
             val lbFile = rootProject.file("leaderboard.properties")
@@ -190,7 +181,7 @@ android {
 
     packaging {
         // minSdk≥28 时 AGP 默认把 dex 不压缩、按页对齐存进 APK，好让 ART 直接 mmap。
-        // 本应用 dex 约 8.8MB，占 APK 八成，用户却是整包下载（Gitee/GitHub Release），
+        // 本应用 dex 约 8.8MB，占 APK 八成，用户却是整包下载（OSS / R2 / GitHub Release），
         // 压缩后下载体积约 10.8→6.4MB。代价是安装时 ART 把 dex 解到 vdex、多占约 9MB
         // 存储；运行时跑的是 AOT/JIT 产物，启动速度不受影响（同机交替 A/B 各 18 次冷启动，
         // 压缩 ~335ms vs 不压缩 ~332ms，差异在噪声内）。
@@ -247,6 +238,8 @@ dependencies {
     implementation(project(":feature:score"))
     implementation(project(":feature:settings"))
     implementation(project(":feature:webvpn"))
+    // 插件系统的稳定 API；插件 APK 也编译时依赖它（见 plugin/api）
+    implementation(project(":plugin:api"))
     // 金标联盟 SharedViewKit：ROM 声明支持时，公告卡 → 公告详情走系统级一镜到底；
     // 不支持时由 :app 的 KitOneTake 回落成 App 内现有的 Compose 转场（见 KitOneTake.kt）。
     implementation(libs.sharedview.kit)
@@ -287,7 +280,7 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.work.runtime.ktx)
-    // 本应用靠 GitHub/Gitee Release 侧载分发，走不到 Play 的安装期 AOT。
+    // 本应用靠 OSS / R2 / GitHub Release 侧载分发，走不到 Play 的安装期 AOT。
     // profileinstaller 在首启时把包里的 baseline-prof.txt 交给 ART 编译，
     // 少了它 profile 等于没打。
     implementation(libs.androidx.profileinstaller)
@@ -314,6 +307,9 @@ dependencies {
     implementation(libs.ktor.serialization.kotlinx.json)
     testImplementation(libs.junit)
     testImplementation("org.robolectric:robolectric:4.17")
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.espresso.core)
     robolectricAndroidAll("org.robolectric:android-all-instrumented:15-robolectric-13954326-i7")
     debugImplementation(libs.androidx.ui.tooling)
     // 组合追踪：广播 androidx.tracing.perfetto.action.ENABLE_TRACING 后，Perfetto 的 track_event 里有每个重组的组件名

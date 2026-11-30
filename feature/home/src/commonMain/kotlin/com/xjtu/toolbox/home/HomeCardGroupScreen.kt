@@ -136,6 +136,7 @@ import com.xjtu.toolbox.ui.theme.Editorial
 import com.xjtu.toolbox.ui.theme.EditorialRule
 import com.xjtu.toolbox.ui.theme.LocalIsDarkTheme
 import com.xjtu.toolbox.ui.theme.serviceColor
+import com.xjtu.toolbox.ui.theme.serviceColorOverride
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -189,9 +190,11 @@ fun HomeCardGroupScreen(
 ) {
     val honored = host.honoredCards
     // 用目录全量：图标配色按它在目录里的下标取，过滤会让配色挪位。
-    val catalog = remember(host.audience) { AppServices.homeFor(host.audience) }
+    val catalog = remember(host.audience, host.extraServices) {
+        AppServices.homeFor(host.audience) + host.extraServices
+    }
     // 配色随应用主题变化，不能放进 remember。
-    val colorByKey = catalog.associate { it.route.id to serviceColor(it.route.id) }
+    val colorByKey = catalog.associate { it.route.id to serviceTint(it) }
 
     // ── 布局与主页设置 ──
     val layoutStore = remember { HomeLayoutStore() }
@@ -202,8 +205,8 @@ fun HomeCardGroupScreen(
     val settingsRevision = SettingsRevision.current
     val revision = HomeLayoutRevision.current
     val editing = remember { HomeEditState() }
-    val stored = remember(revision, host.audience, host.quickRoutes) {
-        layoutStore.load(host.audience, host.quickRoutes)
+    val stored = remember(revision, host.audience, host.quickRoutes, host.extraServices) {
+        layoutStore.load(host.audience, host.quickRoutes, host.extraServices)
     }
     val layout = editing.draft ?: stored
     val grid = layoutStore.grid
@@ -603,7 +606,7 @@ fun HomeCardGroupScreen(
     val resetRevision = HomeLayoutResetRevision.current
     LaunchedEffect(resetRevision) {
         if (resetRevision == 0 || !editing.on) return@LaunchedEffect
-        editing.draft = layoutStore.load(host.audience, host.quickRoutes)
+        editing.draft = layoutStore.load(host.audience, host.quickRoutes, host.extraServices)
     }
 
     /** 缩放中的实时尺寸（格）：按「手指内容坐标 − 起手内容坐标」的**绝对差值**重算。 */
@@ -1107,7 +1110,7 @@ fun HomeCardGroupScreen(
                         )
                         Spacer(Modifier.height(SECTION_GAP))
                     } else if (HomeCard.TIPS in honored) {
-                        HomeTipPanel(onRoute = host::onRoute, bottomGap = SECTION_GAP)
+                        HomeTipPanel(onRoute = host::onRoute, bottomGap = SECTION_GAP, openableRouteIds = host.openableRouteIds)
                     }
                     EditorialFrontPage(
                         modifier = Modifier.enterOnce(0),
@@ -1229,7 +1232,15 @@ fun HomeCardGroupScreen(
                                         },
                                         onDeleteGroup = { editing.confirmDeleteGroup = group },
                                         // 网格模式下删完顺手收空行（空行不该留着，下面的块与组一起上移）
-                                        onRemoveTile = { tileId -> update { it.removeTile(tileId, grid) } },
+                                        // 每个功能至少留一块：最后一块拦下，不然这个功能就从首页消失了
+                                        onRemoveTile = { tileId ->
+                                            if (layout.isLastOf(tileId)) {
+                                                val name = layout.tile(tileId)?.routeId?.let { faces[it]?.title } ?: "这个功能"
+                                                com.xjtu.toolbox.platform.showBriefMessage("「$name」只剩这一张卡了，每个功能至少留一张")
+                                            } else {
+                                                update { it.removeTile(tileId, grid) }
+                                            }
+                                        },
                                         // 功能卡各自错峰起跳，避免再叠加整组的上浮；按组序整组顺延，全页从上到下连成一串（#424）。
                                         enterIndex = index,
                                         boardWidthPx = boardWidthPx,
@@ -1375,11 +1386,16 @@ fun HomeCardGroupScreen(
         }
         // 组标题行删除按钮点出来的二次确认：默认组不许删（删了就回不来）
         editing.confirmDeleteGroup?.let { group ->
+            // 组里有的功能别处已经没有卡了：删组时把它们各留一张，挪进剩下的第一组
+            val keep = layout.lastTilesIn(group.id)
+            val into = layout.groups.firstOrNull { it.id != group.id }
             DeleteGroupDialog(
                 group = group,
+                kept = keep.mapNotNull { faces[it.routeId]?.title },
+                intoTitle = into?.title?.ifBlank { "未命名分组" },
                 onDismiss = { editing.confirmDeleteGroup = null },
                 onConfirm = {
-                    update { it.removeGroup(group.id) }
+                    update { if (into != null) it.removeGroupKeepingLast(group.id, into.id) else it.removeGroup(group.id) }
                     editing.confirmDeleteGroup = null
                 },
             )
@@ -1512,8 +1528,10 @@ private fun EditorialMasthead(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
+            // 40dp 是 30sp/38sp 刊头在 1x 下的行高；字号放大后行高要跟着长，
+            // 否则「晚上好」的顶会被这一行切掉（#622）
             Row(
-                Modifier.fillMaxWidth().height(40.dp),
+                Modifier.fillMaxWidth().heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1525,7 +1543,7 @@ private fun EditorialMasthead(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(dateLabel, fontSize = 12.sp, color = muted, maxLines = 1)
                 if (weekNumber in 1..MAX_TEACHING_WEEK) {
                     Text("  ", fontSize = 12.sp, color = muted.copy(alpha = 0.5f))
@@ -1892,6 +1910,8 @@ private fun InboxBrief(summary: HomeInboxSummary, ink: Color, muted: Color, onLo
             style = MiuixTheme.textStyles.footnote2,
             color = muted,
             maxLines = 1,
+            // 左边那条待办标题占着 weight(1f)，字号放大后这一格会被挤没，末尾给省略号（#622）
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.width(2.dp))
         Icon(
@@ -2090,15 +2110,26 @@ private val RainbowStops = listOf(
     Color(0xFF3F51B5), Color(0xFFE040FB), Color(0xFFFF5252),
 )
 
-/** 删除分组的二次确认：整组连同里面的组件一起删，没法撤销。 */
+/**
+ * 删除分组的二次确认：整组连同里面的组件一起删，没法撤销。[kept] 是只在这组有卡的功能，
+ * 每个各留一张挪进「[intoTitle]」。
+ */
 @Composable
-private fun DeleteGroupDialog(group: HomeGroup, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun DeleteGroupDialog(group: HomeGroup, kept: List<String>, intoTitle: String?, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     WindowDialog(show = true, title = "删除分组", onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth()) {
             Text(
                 "「${group.title.ifBlank { "未命名分组" }}」和里面的 ${group.tiles.size} 个组件都会一起删掉，这一步没法撤销。",
                 style = MiuixTheme.textStyles.body2,
             )
+            if (kept.isNotEmpty() && intoTitle != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${kept.joinToString("、") { "「$it」" }}只在这组有卡，每个功能至少留一张，会挪到「$intoTitle」。",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
@@ -2130,14 +2161,26 @@ private fun TilePickerMenu(
                 modifier = Modifier.padding(16.dp),
             )
         }
+        // 内置功能之后接插件页：**一个插件一段**，小标题就是插件名（副标题），
+        // 这样「插件模板」的六个页面自成一组，不会跟别的插件混成一坨。
+        var pluginOwner: String? = null
         candidates.forEach { service ->
+            if (service.pluginPage && service.subtitle != pluginOwner) {
+                pluginOwner = service.subtitle
+                Text(
+                    service.subtitle,
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp, end = 16.dp),
+                )
+            }
             com.xjtu.toolbox.ui.components.AppDropdownMenuItem(
                 text = { Text(service.title, fontSize = 14.sp) },
                 leadingIcon = {
                     Icon(
-                        HomeIcons.of(service.route),
+                        HomeIcons.of(service.route, service.iconName),
                         contentDescription = null,
-                        tint = serviceColor(service.route.id),
+                        tint = serviceTint(service),
                         modifier = Modifier.size(20.dp),
                     )
                 },
@@ -2220,7 +2263,7 @@ private fun buildFaces(
             val click = clicks.getValue(id)
             id to HomeServiceRow(
                 key = id,
-                icon = HomeIcons.of(service.route),
+                icon = HomeIcons.of(service.route, service.iconName),
                 title = service.title,
                 subtitle = service.subtitle,
                 color = colorByKey[id] ?: Color.Unspecified,
@@ -2231,6 +2274,8 @@ private fun buildFaces(
                 onLink = host::onOpenLink,
                 tone = glance?.tone ?: HomeTone.NORMAL,
                 lines = if (withStats) HomeCards.linesOf(id, stats) else emptyList(),
+                // 插件页没有状态可给：大字放页面标题，小字放插件名
+                heroIsTitle = service.pluginPage,
             )
         }
 }

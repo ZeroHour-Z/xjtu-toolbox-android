@@ -13,7 +13,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Notifications
@@ -130,6 +132,7 @@ fun SettingsScreen(
     var navBarStyle by remember { mutableStateOf(store.navBarStyle) }
     var reducedEffects by remember { mutableStateOf(store.reducedEffects) }
     var darkMode by remember { mutableStateOf(store.darkMode) }
+    var browserFollowDark by remember { mutableStateOf(store.browserFollowDark) }
     var dynamicColor by remember { mutableStateOf(store.dynamicColor) }
     var customColorEnabled by remember { mutableStateOf(store.customColorEnabled) }
     // 浅色 / 深色各存一份自选色，弹窗里分别设置
@@ -138,12 +141,14 @@ fun SettingsScreen(
     var showThemeColor by remember { mutableStateOf(false) }
     var showHomeHeroDialog by remember { mutableStateOf(false) }
     val accountType = com.xjtu.toolbox.account.AccountContext.activeAccountType
-    var bottomTabs by remember { mutableStateOf(BottomBarTabs.barIds(store.bottomBar, accountType)) }
+    val barRules = host.bottomBarRules
+    var bottomTabs by remember { mutableStateOf(BottomBarTabs.barIds(store.bottomBar, accountType, barRules)) }
     var defaultTab by remember { mutableStateOf(BottomBarTabs.defaultTab(store.defaultTab, bottomTabs)) }
     var showBottomBarDialog by remember { mutableStateOf(false) }
     var networkMode by remember { mutableStateOf(store.networkMode) }
     var showQuickActionsOn by remember { mutableStateOf(store.showQuickActions) }
     var attendanceBadge by remember { mutableStateOf(store.scheduleAttendanceBadge) }
+    var openWeekView by remember { mutableStateOf(store.scheduleOpenWeekView) }
     var scheduleSource by remember { mutableStateOf(store.scheduleSource) }
     // 二级页：NO_PAGE、CREDITS_PAGE 或 groups 下标
     var page by rememberSaveable { mutableIntStateOf(NO_PAGE) }
@@ -173,15 +178,17 @@ fun SettingsScreen(
     }
     if (showBottomBarDialog) {
         BottomBarDialog(
-            candidates = BottomBarTabs.candidates(accountType),
-            initial = BottomBarTabs.middleOf(store.bottomBar, accountType),
+            candidates = BottomBarTabs.candidates(accountType, barRules),
+            initial = BottomBarTabs.middleOf(store.bottomBar, accountType, barRules),
             icon = host.serviceIcon,
+            agentTab = barRules.agentTab,
             onDismiss = { showBottomBarDialog = false },
             onConfirm = { middle ->
                 store.bottomBar = BottomBarTabs.encode(middle)
-                bottomTabs = BottomBarTabs.barIds(store.bottomBar, accountType)
+                bottomTabs = BottomBarTabs.barIds(store.bottomBar, accountType, barRules)
                 defaultTab = BottomBarTabs.defaultTab(store.defaultTab, bottomTabs)
                 showBottomBarDialog = false
+                host.onAppearanceChanged()
             },
         )
     }
@@ -227,6 +234,18 @@ fun SettingsScreen(
                         host.onAppearanceChanged()
                     }
                 )
+                if (SettingsRow.BROWSER_DARK in host.honoredRows && darkMode != SettingsStore.DARK_MODE_LIGHT) {
+                    SwitchPreference(
+                        title = "网页跟随深色模式",
+                        summary = "内置浏览器里的网页一起变暗；显示错乱的网站可在浏览器菜单里单独关掉",
+                        checked = browserFollowDark,
+                        startAction = { SettingsIcon(Icons.Default.Language, cPurple) },
+                        onCheckedChange = { v ->
+                            browserFollowDark = v
+                            store.browserFollowDark = v
+                        },
+                    )
+                }
             }
             if (showDynamicColor) {
                 AppDropdownPreference(
@@ -363,7 +382,8 @@ fun SettingsScreen(
     }
 
     val generalRows = showHaptics || showNetworkMode || launcherShortcuts != null
-    val scheduleRows = showScheduleSource || showScheduleAttendance
+    // 「默认打开周视图」三端都有日程页，这一组总要画
+    val scheduleRows = true
     // 通用一页：全局开关在前，只对某一个功能生效的按功能分小节
     val generalGroup: @Composable () -> Unit = {
         if (generalRows) {
@@ -404,6 +424,16 @@ fun SettingsScreen(
                         }
                     )
                 }
+                SwitchPreference(
+                    title = "默认打开周视图",
+                    summary = "进日程时直接看本周课表，不停在「今日」",
+                    checked = openWeekView,
+                    startAction = { SettingsIcon(Icons.Default.CalendarMonth, cBlue) },
+                    onCheckedChange = {
+                        openWeekView = it
+                        store.scheduleOpenWeekView = it
+                    }
+                )
                 if (showScheduleAttendance) {
                     SwitchPreference(
                         title = "课表显示考勤",
@@ -439,9 +469,9 @@ fun SettingsScreen(
             }
             ArrowPreference(
                 title = "项目主页",
-                summary = "GitHub · yeliqin666/xjtu-toolbox-android",
+                summary = "GitHub · xjtu-dzhz/dzhz",
                 startAction = { SettingsIcon(Icons.Default.OpenInNew, cBlue) },
-                onClick = { host.onOpenUrl("https://github.com/yeliqin666/xjtu-toolbox-android") }
+                onClick = { host.onOpenUrl("https://github.com/xjtu-dzhz/dzhz") }
             )
             if (host.projectStoryPage != null) {
                 ArrowPreference(
@@ -516,7 +546,7 @@ fun SettingsScreen(
         SettingsHome(
             groups, onBack,
             onOpenGroup = { page = it },
-            onOpenFullPage = { page = AGENT_PAGE },
+            onOpenFullPage = { page = groups[it].fullPageTarget },
             modifier = Modifier.graphicsLayer {
                 translationX = (if (rtl) 1f else -1f) * cover * size.width * 0.25f
                 alpha = 1f - 0.1f * cover
@@ -576,6 +606,19 @@ fun SettingsScreen(
         ) {
             BackHandler(enabled = page == AGENT_PAGE) { page = NO_PAGE }
             host.agentPage?.invoke({ page = NO_PAGE })
+        }
+        // 插件管理整页：只有能加载 dex 的端接了这个槽位
+        AnimatedVisibility(
+            visible = page == PLUGINS_PAGE,
+            enter = slideInHorizontally(
+                tween(AppPageMotion.DurationMillis, easing = AppPageMotion.Easing),
+            ) { if (rtl) -it else it },
+            exit = slideOutHorizontally(
+                tween(AppPageMotion.DurationMillis, easing = AppPageMotion.Easing),
+            ) { if (rtl) -it else it },
+        ) {
+            BackHandler(enabled = page == PLUGINS_PAGE) { page = NO_PAGE }
+            host.pluginsPage?.invoke({ page = NO_PAGE })
         }
     }
 }
@@ -731,6 +774,7 @@ private const val CHANGELOG_PAGE = -3
 private const val EULA_PAGE = -4
 private const val AGENT_PAGE = -5
 private const val STORY_PAGE = -6
+private const val PLUGINS_PAGE = -7
 
 private const val STORY_TITLE = "岱宗盒子的故事"
 
@@ -745,6 +789,8 @@ private class SettingsGroup(
     val color: Color,
     val body: @Composable () -> Unit = {},
     val fullPage: Boolean = false,
+    /** [fullPage] 时点开哪一页；默认是小岱设置。 */
+    val fullPageTarget: Int = AGENT_PAGE,
 )
 
 @Composable
@@ -809,7 +855,7 @@ private fun CreditsScreen(host: SettingsHost, onBack: () -> Unit) {
                 title = "项目贡献者",
                 summary = "GitHub 上的贡献者列表",
                 startAction = { SettingsIcon(Icons.Default.OpenInNew, cBlue) },
-                onClick = { host.onOpenUrl("https://github.com/yeliqin666/xjtu-toolbox-android/graphs/contributors") }
+                onClick = { host.onOpenUrl("https://github.com/xjtu-dzhz/dzhz/graphs/contributors") }
             )
         }
         SmallTitle("许可证")
@@ -818,13 +864,13 @@ private fun CreditsScreen(host: SettingsHost, onBack: () -> Unit) {
                 title = "岱宗盒子",
                 summary = "GPL-3.0",
                 startAction = { SettingsIcon(Icons.Default.Description, cPurple) },
-                onClick = { host.onOpenUrl("https://github.com/yeliqin666/xjtu-toolbox-android/blob/main/LICENSE") }
+                onClick = { host.onOpenUrl("https://github.com/xjtu-dzhz/dzhz/blob/main/LICENSE") }
             )
             ArrowPreference(
                 title = "第三方声明",
                 summary = "上游项目的改动说明与许可证全文",
                 startAction = { SettingsIcon(Icons.Default.Description, cPurple) },
-                onClick = { host.onOpenUrl("https://github.com/yeliqin666/xjtu-toolbox-android/blob/main/THIRD_PARTY_NOTICES.md") }
+                onClick = { host.onOpenUrl("https://github.com/xjtu-dzhz/dzhz/blob/main/THIRD_PARTY_NOTICES.md") }
             )
         }
         SmallTitle("致谢")

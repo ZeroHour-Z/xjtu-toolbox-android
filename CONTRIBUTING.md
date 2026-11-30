@@ -136,6 +136,12 @@ grep -rn "5\.[0-9]\+\.[0-9]\+" --include="*.kts" --include="*.kt" --include="*.m
 - [ ] 如果不发布：`[skip preview]` 已写入 head commit 或 PR 标题，并确认这些改动可以由下一次 beta 一并发布。
 - [ ] 推送后检查 Actions 结果：预览版已发布，或按预期跳过。
 
+**发版节奏**
+
+- 每周评估一次是否发正式版；不发则记下原因和下次评估要解决的问题。
+- 决定发版后冻结功能：`dev` 只收与本次发版有关的修复，新功能等下一个核心版本。
+- 发版条件：已知的崩溃、数据丢失、账号与隐私问题全部解决；release 方式的预览包真机跑过主要流程；`main` 没有 `dev` 缺的提交（`git log dev..main` 为空）。
+
 **发布正式版**
 
 1. 确认 `AppChangelog.kt` 的核心版本条目完整，`issues` 只写发版时仍然存在的问题。
@@ -147,6 +153,8 @@ grep -rn "5\.[0-9]\+\.[0-9]\+" --include="*.kts" --include="*.kt" --include="*.m
 
 **热修复**
 
+- 安全漏洞、隐私泄露、严重数据损坏或大面积无法使用，且影响当前正式版时启动，不等 `dev` 上的其他功能。
+- 只带必要的修复和相关测试，分支名用 `hotfix/*`，通过 PR 合入 `main`。
 - 从 `main` 拉出修复分支，递增 `PATCH` 发布新的正式版，例如 `5.1.3`；不要使用 `5.1.2.1`。
 - 修复发布后，把 `main` 合并回 `dev`。解决冲突时保留 `dev` 上更高的核心版本号与对应的 `versionCode`，不要把 `dev` 降回热修复版本。
 
@@ -179,10 +187,13 @@ grep -rn "5\.[0-9]\+\.[0-9]\+" --include="*.kts" --include="*.kt" --include="*.m
 | `feat/*`、`fix/*`、`chore/*` 等 | 功能与修复分支 | 通过 PR 合回 `dev` |
 
 - 功能与修复分支从 `dev` 拉出，默认合回 `dev`；只有发版时才把 `dev` 合入 `main`。
-- 推送到 `main` 后，CI 用签名密钥构建 Release APK，并按 `versionName` 创建或更新对应的 GitHub / Gitee Release；Release 说明由 `AppChangelog.kt` 自动生成，其中 `issues` 字段写发版时仍存在的问题。
+- 推送到 `main` 后，CI 用签名密钥构建 Release APK，并按 `versionName` 创建或更新对应的 GitHub Release；Release 说明由 `AppChangelog.kt` 自动生成，其中 `issues` 字段写发版时仍存在的问题。
 - 校园系统临时故障或维护公告：对 `announce` 分支的 `bulletin.json` 提 PR，或开一个「校园系统状态」Issue。
 - 预览版的发与不发由 head commit 的 `[skip preview]` 或手动触发时的 `publish_preview` 输入决定；不要通过删除或修改已有 Release 来模拟跳过。
 - 不得直接向 `main` 推送日常开发提交；紧急热修复也应当通过分支与 PR 完成。
+- 进 `main` 的 PR 只收 `dev`、`hotfix/*` 和只改 `.github/` 的 `ci/*`，由 `main-guard` 检查。
+- `main` 上的独有提交当天合回 `dev`；暂时合不了的开 Issue 记录原因。
+- 公告、讨论区命令、插件市场、投票统计的实现在 [`xjtu-dzhz/automation`](https://github.com/xjtu-dzhz/automation)，本仓库只留事件入口，按 SHA 固定。改实现去那边，再更新入口的 SHA。
 - 不得手动创建或删除 CI 生成的 Release/tag，不得修改其版本号或安装包附件；发布记录的止血操作按预览渠道文档执行。
 - 预览渠道的止血与分发细节见 [`docs/release.md`](docs/release.md)。该文档如与本文冲突，以本文为准。
 
@@ -224,8 +235,7 @@ grep -rn "5\.[0-9]\+\.[0-9]\+" --include="*.kts" --include="*.kt" --include="*.m
 
 - `release.jks`、`keystore.properties`；
 - `feedback.properties`；
-- `leaderboard.properties`；
-- `server/leaderboard/aliyun.env`、`server/leaderboard/banned.txt`（旧 Node 版使用；线上 Cloudflare Worker 版在独立仓库 `Guochaoo/dzhz-server` 部署，审核 AK 走 `wrangler secret`，扩展词表走 `BANNED_EXTRA`）；
+- `leaderboard.properties`（线上小游戏排行榜服务端在独立仓库 `Guochaoo/dzhz-server` 部署，审核 AK 走 `wrangler secret`，扩展词表走 `BANNED_EXTRA`）；
 - `local.properties`。
 
 需要新增本地配置时，应当同时更新 `.gitignore`，并在文档中说明配置项与获取方式；不要把真实凭据写进示例。
@@ -243,5 +253,6 @@ grep -rn "5\.[0-9]\+\.[0-9]\+" --include="*.kts" --include="*.kt" --include="*.m
 | [`docs/api-contract.md`](docs/api-contract.md) | serve 模式运行方式与 `/api/*` 契约 |
 | [`docs/archive-format.md`](docs/archive-format.md) | 三端通用的存档格式 |
 | [`docs/agent.md`](docs/agent.md) | 小岱：中断、结果卡、读文档、MCP |
+| [`docs/plugins.md`](docs/plugins.md) | Android 插件：包格式、API、构建与安装、限制 |
 | [`docs/one-take-sharedview-kit.md`](docs/one-take-sharedview-kit.md) | 首页卡片「一镜到底」转场 |
 | [`docs/miuix.md`](docs/miuix.md) | MIUIX 组件用法与本项目约定 |

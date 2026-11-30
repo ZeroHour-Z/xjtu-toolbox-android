@@ -28,6 +28,9 @@ object HomeLayoutDefaults {
 
     const val QUICK_GROUP = "quick"
 
+    /** 附加入口（插件公开页）那一组：id 固定，组名「插件」，永远排在最后一组。 */
+    const val PLUGIN_GROUP = "plugin"
+
     /**
      * 默认放大一档（2×2）：最常看、内容也最多（通知列最近几条标题）。
      * 付款码要 2×2 才画得下二维码，目录里它紧跟校园卡，两块正好并排占满一行。
@@ -45,7 +48,11 @@ object HomeLayoutDefaults {
         AppRoute.CampusBus.id,
     )
 
-    fun of(accountType: AccountType, quickRoutes: List<AppRoute> = emptyList()): HomeLayout {
+    fun of(
+        accountType: AccountType,
+        quickRoutes: List<AppRoute> = emptyList(),
+        extra: List<AppService> = emptyList(),
+    ): HomeLayout {
         val groups = mutableListOf<HomeGroup>()
 
         val quick = pack(
@@ -70,6 +77,16 @@ object HomeLayoutDefaults {
                 )
                 groups += HomeGroup(id = category.name, title = category.title, tiles = tiles)
             }
+
+        // 附加入口（插件公开页）单独一组「插件」：插件的名字得占两格才放得下（1×1 是纯图标，
+        // 而插件不做图标，全是同一个方块分不清），所以 2×1、一组排两列。没有就整组不出。
+        val pluginTiles = pack(
+            groupId = PLUGIN_GROUP,
+            items = extra.map { DefaultSlot(it.route.id, 2, 1) },
+        )
+        if (pluginTiles.isNotEmpty()) {
+            groups += HomeGroup(id = PLUGIN_GROUP, title = "插件", tiles = pluginTiles)
+        }
 
         return HomeLayout(groups)
     }
@@ -150,39 +167,71 @@ class HomeLayoutStore(
      * 读出来顺手收一遍空行（`compactGaps`，只网格模式）：老版本把空行留在存档里了，不收的话
      * 用户升级完看到的还是那片空行。
      */
-    fun load(accountType: AccountType, quickRoutes: List<AppRoute> = emptyList()): HomeLayout {
+    fun load(
+        accountType: AccountType,
+        quickRoutes: List<AppRoute> = emptyList(),
+        extra: List<AppService> = emptyList(),
+    ): HomeLayout {
         // 网格曾经可以关掉（自由摆放）：关过的存档在这里取整落盘一次，之后永远按网格
         if (!store.getBoolean(KEY_LEGACY_GRID, true)) {
             saved?.let { store.putString(KEY_LAYOUT, HomeLayoutCodec.encode(it.snapToGrid().withoutEmptyGroups())) }
             store.remove(KEY_LEGACY_GRID)
         }
         val stored = saved ?: migrateFromWidgetLayout(accountType)
-        return (stored?.let { withNewServices(it, accountType) } ?: HomeLayoutDefaults.of(accountType, quickRoutes))
-            .compactGaps(grid)
+        return (
+            stored?.let { withPluginGroup(withEveryService(it, accountType), extra) }
+                ?: HomeLayoutDefaults.of(accountType, quickRoutes, extra)
+            ).compactGaps(grid)
     }
 
     /**
-     * 自己摆过首页的用户，升级后新功能也要出现：目录里有、上次存档时还没见过的功能，
-     * 放进它所属分类组的第一个空格（1×1）。见过的不再加——用户删掉的就是不要了。
+     * 给**改过布局的人**补一组「插件」——只补一次。
+     *
+     * 默认布局每次按目录现算，插件组天生就在；自己摆过布局的人读的是整页存档，存档里没有
+     * 插件组，插件页就一个都上不了首页。这里按「第一次真的见到插件公开页」补一次，
+     * 补完置 [KEY_PLUGIN_GROUP_ONCE]：之后用户把它删掉、或把卡片全搬走（空组保存时自动删），
+     * 都不会再长回来——跟更新日志那套「这个版本启动过没有」是同一个思路，一个布尔标记，
+     * 只做一次副作用。插件全卸了的那段时间 `extra` 是空的，不置标记，之后装了再补。
      */
-    private fun withNewServices(layout: HomeLayout, accountType: AccountType): HomeLayout {
-        val seen = store.getString(KEY_SEEN_ROUTES)?.split(',')?.toSet()
-            ?: (catalogIds() - INTRODUCED_AFTER_SEEN_TRACKING)
-        store.putString(KEY_SEEN_ROUTES, (seen + catalogIds()).joinToString(","))
+    private fun withPluginGroup(layout: HomeLayout, extra: List<AppService>): HomeLayout {
+        val routes = extra.map { it.route.id }.distinct()
+        if (routes.isEmpty()) return layout
+        if (store.getBoolean(KEY_PLUGIN_GROUP_ONCE, false)) return layout
+        store.putBoolean(KEY_PLUGIN_GROUP_ONCE, true)
+        val groupId = HomeLayoutDefaults.PLUGIN_GROUP
+        var next = if (layout.group(groupId) == null) {
+            layout.addGroup(HomeGroup(id = groupId, title = "插件"))
+        } else {
+            layout
+        }
+        // 组里已经有的不重复加：用户删掉的块**这一轮也没法被他删过**（标记只走一次），
+        // 但插件可能在两次启动之间装/卸过，剩下的补齐就行。
+        val present = next.group(groupId)?.tiles?.mapTo(mutableSetOf()) { it.routeId }.orEmpty()
+        routes.filter { it !in present }.forEach { routeId ->
+            next = next.addTile(groupId, routeId, next.nextTileId(groupId, routeId), 2f, 1f)
+        }
+        if (next !== layout) store.putString(KEY_LAYOUT, HomeLayoutCodec.encode(next))
+        return next
+    }
+
+    /**
+     * 每个功能至少一张卡（2026-11 定）：编辑态已经拦着删最后一张，这里兜住以前删光的、导入的存档，
+     * 也顺带让升级新加的功能、从「我的」挪来的学业进度和成绩单出现在首页。
+     * 这个账号看得到、却一张卡都没有的功能，补一张 1×1 进它所属分类组，组没了就新建。每次读都查，没缺就原样返回。
+     */
+    private fun withEveryService(layout: HomeLayout, accountType: AccountType): HomeLayout {
         val present = layout.groups.flatMap { g -> g.tiles.map { it.routeId } }.toSet()
-        val fresh = AppServices.homeFor(accountType).filter { it.route.id !in seen && it.route.id !in present }
-        if (fresh.isEmpty()) return layout
-        val placed = fresh.fold(layout) { acc, service ->
-            val groupId = acc.group(service.category.name)?.id
-                ?: acc.groups.lastOrNull { it.id != HomeLayoutDefaults.QUICK_GROUP }?.id
-                ?: return@fold acc
-            acc.addTile(groupId, service.route.id, acc.nextTileId(groupId, service.route.id), 1f, 1f)
+        val missing = AppServices.homeFor(accountType).filter { it.route.id !in present }
+        if (missing.isEmpty()) return layout
+        val placed = missing.fold(layout) { acc, service ->
+            var next = acc
+            val groupId = next.group(service.category.name)?.id
+                ?: service.category.name.also { next = next.addGroup(HomeGroup(id = it, title = service.category.title)) }
+            next.addTile(groupId, service.route.id, next.nextTileId(groupId, service.route.id), 1f, 1f)
         }
         store.putString(KEY_LAYOUT, HomeLayoutCodec.encode(placed))
         return placed
     }
-
-    private fun catalogIds(): Set<String> = AppServices.home.mapTo(mutableSetOf()) { it.route.id }
 
     /**
      * 把 dev 上那套「小组件」的排版迁成卡片组——**兼容必备**：升级不能把用户摆好的分组、
@@ -205,8 +254,6 @@ class HomeLayoutStore(
     fun save(layout: HomeLayout) {
         // 空组不落盘：编辑态里被搬空的组，保存这一下就自动删掉（它在常规态本来就是隐藏的）
         saved = layout.withoutEmptyGroups()
-        // 存的这一刻用户看得到整份目录：之后才进目录的才算新功能
-        store.putString(KEY_SEEN_ROUTES, catalogIds().joinToString(","))
     }
 
     /** 「恢复默认分组和布局」：清掉整页快照，回到 [HomeLayoutDefaults]。 */
@@ -348,14 +395,14 @@ private const val KEY_CARD_CORNER = "home_card_corner"
         private const val KEY_BACKGROUND_IMAGE = "home_background_image"
         private const val KEY_BACKGROUND_BLUR = "home_background_blur"
         private const val KEY_BACKGROUND_OPACITY = "home_background_opacity"
-        /** 存档时用户已见过的功能（逗号分隔的路由 id），见 [withNewServices]。 */
-        private const val KEY_SEEN_ROUTES = "home_seen_routes"
 
         /**
-         * 开始记「见过的功能」之后才进目录的功能。老存档没有见过记录时，
-         * 按「当前目录减去这些」当作见过，于是这些会补进去，其余的（用户删过的）不会。
+         * 「插件组只自动补一次」的标记，见 [withPluginGroup]。
+         *
+         * 带 `_v2`：第一版按 `pages[].home` 只补了两页，后来改成「页面默认都能上首页」，
+         * 换一个键让改过布局的人再补一次（这功能还没发布过，不存在给真实用户补两遍的问题）。
          */
-        private val INTRODUCED_AFTER_SEEN_TRACKING = setOf(AppRoute.SsActivity.id)
+        private const val KEY_PLUGIN_GROUP_ONCE = "home_plugin_group_added_v2"
     }
 }
 

@@ -1,0 +1,185 @@
+package com.xjtu.toolbox.community
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerButtons
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
+import com.xjtu.toolbox.ui.theme.XJTUToolBoxTheme
+import java.io.File
+import javax.swing.SwingUtilities
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+@OptIn(ExperimentalComposeUiApi::class)
+class CommunityNavigationJvmTest {
+    private val chat = category(DiscussionSection.CHAT.categoryIds[0], "校园闲聊")
+    private val notice = category(DiscussionSection.PLUGINS.categoryIds[0], "插件公告")
+    private val publish = category(DiscussionSection.PLUGINS.categoryIds[1], "插件开发与发布")
+    private val request = category(DiscussionSection.PLUGINS.categoryIds[2], "插件请求")
+    private val help = category(DiscussionSection.FEEDBACK.categoryIds[1], "求助与反馈")
+
+    @Test
+    fun sectionsFollowGitHubOrderAndRetainUnknownCategories() {
+        val renamedNotice = notice.copy(name = "插件通知", slug = "plugin-notice")
+        val unknown = category("new", "新分类")
+        val sections = discussionSections(listOf(request, unknown, renamedNotice, chat, publish))
+        assertEquals(listOf(DiscussionSection.CHAT, DiscussionSection.PLUGINS, DiscussionSection.OTHER), sections.keys.toList())
+        assertEquals(listOf(renamedNotice, publish, request), sections[DiscussionSection.PLUGINS])
+        assertEquals(listOf(unknown), sections[DiscussionSection.OTHER])
+    }
+
+    @Test
+    fun wideSidebarSwitchesSectionsAndOnlyShowsTheirTabs() = verifyNavigation(width = 900)
+
+    @Test
+    fun narrowMenuAppliesOnDismiss() = verifyNavigation(width = 390)
+
+    private fun verifyNavigation(width: Int) {
+        SwingUtilities.invokeAndWait {
+            val filter = mutableStateOf<String?>(null)
+            val sections = mutableStateOf(emptySet<DiscussionSection>())
+            val categories = listOf(
+                chat, category(DiscussionSection.ANNOUNCEMENTS.categoryIds[0], "用户反馈"),
+                category(DiscussionSection.ANNOUNCEMENTS.categoryIds[1], "通知公告"),
+                category(DiscussionSection.FEEDBACK.categoryIds[0], "功能建议"), help,
+                category(DiscussionSection.DEVELOPMENT.categoryIds[0], "加入我们"),
+                category(DiscussionSection.DEVELOPMENT.categoryIds[1], "开发讨论"), notice, publish, request,
+            )
+            val posts = listOf(
+                post(help, "怎么查看新版社区"),
+                post(notice, "插件发布与反馈说明"),
+                post(notice, "近期插件更新汇总"),
+                post(publish, "课表工具插件"),
+                post(request, "希望加一个图书馆查询插件"),
+            )
+            val scene = ImageComposeScene(width, 780, Density(1f)) {
+                XJTUToolBoxTheme(darkModeOverride = "light") {
+                    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface)) {
+                        DiscussionsScreen(
+                            state = DiscussionsUiState(
+                                categories = categories,
+                                sections = sections.value,
+                                filter = filter.value,
+                            ).let { state ->
+                                val scope = state.scope()
+                                state.copy(items = posts.filter { scope.isEmpty() || it.category in scope })
+                            },
+                            onBack = {}, onRefresh = {}, onLoadMore = {}, onCreate = {}, onOpen = {},
+                            onFilter = { filter.value = it }, onRetryCategories = {},
+                            onSections = { sections.value = it; filter.value = null },
+                            onState = {}, onSort = {}, onAuthor = {}, me = "fixture", onAccount = {},
+                        )
+                    }
+                }
+            }
+            try {
+                var time = 0L
+                fun render(screenshot: String? = null) {
+                    repeat(5) {
+                        scene.render(time)
+                        time += 40_000_000L
+                    }
+                    if (screenshot != null) {
+                        val image = scene.render(time)
+                        val file = File("build/reports/layout/$screenshot")
+                        file.parentFile.mkdirs()
+                        file.writeBytes(assertNotNull(image.encodeToData()).bytes)
+                    }
+                }
+                fun nodes() = scene.semanticsOwners.flatMap { allNodes(it.rootSemanticsNode) }
+                fun contains(text: String) = nodes().any { text in it.labels() }
+                fun click(text: String) {
+                    val action = nodes().firstNotNullOfOrNull { node ->
+                        node.config.getOrNull(SemanticsActions.OnClick)?.action?.takeIf { text in node.labels() }
+                    }
+                    assertTrue(assertNotNull(action, "找不到可点击的「$text」").invoke())
+                }
+
+                val wide = width >= 600
+                fun pick(vararg titles: String) {
+                    val before = sections.value
+                    if (!wide) {
+                        click("打开社区分区")
+                        render()
+                    }
+                    titles.forEach {
+                        click(it)
+                        render(if (wide) null else "community-menu.png")
+                    }
+                    if (!wide) {
+                        assertEquals(before, sections.value, "收起前不应用")
+                        val outside = Offset(width - 10f, 700f)
+                        scene.sendPointerEvent(PointerEventType.Press, outside, buttons = PointerButtons(isPrimaryPressed = true), button = PointerButton.Primary)
+                        render()
+                        scene.sendPointerEvent(PointerEventType.Release, outside, button = PointerButton.Primary)
+                        render()
+                    }
+                }
+                render()
+                assertEquals(wide, contains("全部讨论"))
+                assertTrue(contains("全部") && contains("校园闲聊") && contains("插件公告"))
+
+                pick("插件分享")
+                assertEquals(setOf(DiscussionSection.PLUGINS), sections.value)
+                assertTrue(contains("全部") && contains("插件公告") && contains("插件开发与发布") && contains("插件请求"))
+                assertEquals(false, contains("求助与反馈"))
+                assertTrue(contains("社区"))
+                click("插件请求")
+                render()
+                assertEquals(request.id, filter.value)
+                click("全部")
+                render()
+                assertEquals(null, filter.value)
+                assertEquals(setOf(DiscussionSection.PLUGINS), sections.value)
+
+                pick("建议与反馈")
+                render(if (wide) "community-wide.png" else "community-mobile.png")
+                assertEquals(setOf(DiscussionSection.PLUGINS, DiscussionSection.FEEDBACK), sections.value)
+                assertTrue(contains("插件请求") && contains("求助与反馈") && contains("怎么查看新版社区"))
+
+                pick("插件分享", "建议与反馈", "闲聊")
+                assertEquals(setOf(DiscussionSection.CHAT), sections.value)
+                assertEquals(false, contains("校园闲聊"))
+
+                if (!wide) {
+                    click("打开社区分区")
+                    render()
+                }
+                click("全部讨论")
+                render()
+                assertEquals(emptySet(), sections.value)
+            } finally {
+                scene.close()
+            }
+        }
+    }
+
+    private fun category(id: String, name: String) = GithubDiscussionCategory(id, name, false, slug = name)
+
+    private fun post(category: GithubDiscussionCategory, title: String) = GithubDiscussion(
+        id = title, number = 1, title = title, body = "欢迎在讨论里补充使用体验和建议。", url = "",
+        author = "示例用户", category = category, comments = 2, answered = false,
+    )
+
+    private fun allNodes(root: SemanticsNode): List<SemanticsNode> =
+        listOf(root) + root.children.flatMap(::allNodes)
+
+    private fun SemanticsNode.labels() =
+        config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+            config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+}

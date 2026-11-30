@@ -57,30 +57,8 @@ object DeepLinkRouter {
         }
         val uri: Uri = intent.data ?: return null
         if (uri.scheme != SCHEME) return null
-        return when (uri.host) {
-            "agent" -> {
-                val q = uri.getQueryParameter("q")?.takeIf { it.isNotBlank() }
-                    ?: return DeepLinkTarget(AppRoute.Agent)
-                DeepLinkTarget(AppRoute.Agent, q)
-            }
-            "schedule", "course" -> DeepLinkTarget(AppRoute.Schedule)
-            "empty_room" -> DeepLinkTarget(AppRoute.EmptyRoom)
-            "campus_card" -> DeepLinkTarget(AppRoute.CampusCard)
-            "payment_code", "pay" -> DeepLinkTarget(AppRoute.PaymentCode)
-            "notification" -> DeepLinkTarget(AppRoute.Notification)
-            "score", "grade" -> DeepLinkTarget(AppRoute.JwappScore)
-            // 站内公告详情（内容随链接带上；首页公告卡「查看详情」走同一屏）。
-            "notice_detail" -> DeepLinkTarget(
-                AppRoute.NoticeDetail(
-                    noticeId = uri.getQueryParameter("id").orEmpty().ifBlank { "link" },
-                    level = uri.getQueryParameter("level").orEmpty().ifBlank { "info" },
-                    title = uri.getQueryParameter("title").orEmpty(),
-                    body = uri.getQueryParameter("body").orEmpty(),
-                    url = uri.getQueryParameter("url").orEmpty(),
-                ),
-            )
-            else -> null
-        }
+        // 白名单与解析在 `:shared:navigation`（桌面通知点击、命令行参数同用）
+        return XjtuDeepLink.parse(uri.toString())?.let { DeepLinkTarget(it.route, it.prompt) }
     }
 
     /**
@@ -105,16 +83,17 @@ object DeepLinkRouter {
             Intent.ACTION_SEND -> texts.firstNotNullOfOrNull(AgentArticleLink::fromText)
             else -> null
         } ?: return null
-        return DeepLinkTarget(AppRoute.Agent, AgentArticleLink.prompt(url), autoSend = true)
+        return DeepLinkTarget(AppRoute.Agent, AgentArticleLink.prompt(url), autoSend = false)
     }
 
     internal fun imageTarget(component: String?, action: String?, mime: String?, uris: List<String>): DeepLinkTarget? {
         if (component != PIDAI_LINK_ALIAS || mime?.startsWith("image/", ignoreCase = true) != true ||
             action !in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return null
-        val all = uris.distinct().filter { it.startsWith("content://") || it.startsWith("file://") }
+        // 仅允许经系统授权的 content:// URI，禁止 file:// 防止外部应用借本应用 UID 读取私有目录文件
+        val all = uris.distinct().filter { it.startsWith("content://") }
         val images = all.take(AgentVision.MAX_IMAGES_PER_MESSAGE)
         if (images.isEmpty()) return null
         return DeepLinkTarget(AppRoute.Agent, "请看看${if (images.size == 1) "这张图片" else "这些图片"}，概括主要内容。",
-            autoSend = true, imageUris = images, imageCount = all.size)
+            autoSend = false, imageUris = images, imageCount = all.size)
     }
 }

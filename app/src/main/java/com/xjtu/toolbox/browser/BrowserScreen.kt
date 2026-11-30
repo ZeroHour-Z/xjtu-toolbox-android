@@ -23,7 +23,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -56,6 +58,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.VpnKey
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -69,6 +73,7 @@ import com.xjtu.toolbox.auth.SiteSession
 import com.xjtu.toolbox.lms.LmsDownloadStore
 import com.xjtu.toolbox.ui.glass.CouiToolbarActionButton
 import com.xjtu.toolbox.ui.theme.LocalIsDarkTheme
+import com.xjtu.toolbox.zyxf.AndroidZyxfSaver
 import com.xjtu.toolbox.zyxf.ZyxfDownloader
 import com.xjtu.toolbox.zyxf.isCmsOneShotDownload
 import kotlinx.coroutines.Dispatchers
@@ -159,6 +164,10 @@ fun BrowserScreen(
     extraCookieDomains: List<String> = emptyList(),
     /** 地址还没备好（[initialUrl] 为空）：先出空白页和进度条，等 [initialUrl] 有值再加载。 */
     waiting: Boolean = false,
+    /** 只允许停留的站点（scheme + host）；空 = 不限制。只查主框架导航，子资源不管。 */
+    allowedOrigins: List<String> = emptyList(),
+    /** [allowedOrigins] 是否连子域名一起放行。 */
+    allowSubdomains: Boolean = false,
     /** 「更多」里的「问小岱」。 */
     onAskAgent: ((com.xjtu.toolbox.agent.AgentForward) -> Unit)? = null,
     onBack: () -> Unit
@@ -169,6 +178,7 @@ fun BrowserScreen(
     var progress by remember { mutableFloatStateOf(if (waiting) 10f else 0f) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    PidaiBrowserReport(webViewRef, { currentUrl }, { pageTitle })
     // 桌面版：只改写 viewport、不换 UA（统一认证登录态绑定 UA）
     var desktop by remember { mutableStateOf(DESKTOP_HOSTS.any { hostOf(initialUrl)?.endsWith(it) == true }) }
     val desktopState = rememberUpdatedState(desktop)
@@ -187,18 +197,17 @@ fun BrowserScreen(
             Toast.makeText(context, "开始下载 ${fallbackName.ifBlank { "文件" }}", Toast.LENGTH_SHORT).show()
             val ok = withContext(Dispatchers.IO) {
                 ZyxfDownloader.download(
-                    context = context,
+                    saver = AndroidZyxfSaver(context, LmsDownloadStore.CATEGORY_OTHER),
                     url = url,
                     fallbackName = fallbackName,
                     userAgent = userAgent,
                     cookie = cookie,
                     referer = referer,
-                    category = LmsDownloadStore.CATEGORY_OTHER,
                 )
             }
             Toast.makeText(
                 context,
-                if (ok != null) "已保存 $ok" else "下载失败",
+                if (ok != null) "已保存 ${ok.name}" else "下载失败",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -230,9 +239,12 @@ fun BrowserScreen(
         callback.onReceiveValue(picked)
     }
 
-    LaunchedEffect(isDark, webViewRef) {
+    // 菜单里切了当前网站的深色开关后 +1，重新套一遍
+    var darkRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isDark, webViewRef, darkRevision) {
         webViewRef?.let { WebViewNightMode.apply(it, isDark) }
     }
+    val siteDarkOn = remember(currentUrl, darkRevision) { WebViewNightMode.enabledFor(currentUrl) }
 
     val initialHost = remember(initialUrl) { hostOf(initialUrl) }
     val cookieDomains = remember(initialHost, extraCookieDomains) {
@@ -321,7 +333,8 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                        Box {
+                        // 菜单不采窗口：采样会把 WebView 录进离屏层，网页当场变灰块、闪烁
+                        Box { com.xjtu.toolbox.ui.glass.coui.menu.WithoutCouiMenuBackdrop {
                             com.xjtu.toolbox.ui.glass.CouiIconMenu(
                                 expanded = menuOpen,
                                 onExpandedChange = { menuOpen = it },
@@ -338,6 +351,17 @@ fun BrowserScreen(
                                     // 关掉要重载才能拿回页面原来的 viewport
                                     webViewRef?.let { if (desktop) it.evaluateJavascript(DESKTOP_VIEWPORT_JS, null) else it.reload() }
                                 }
+                                // 深色下才有意义；登录 / 验证码页本来就不变暗，不给开关
+                                if (isWeb && isDark && !WebViewNightMode.shouldSkip(currentUrl)) {
+                                    val on = siteDarkOn
+                                    option(
+                                        if (on) "此网站不用深色" else "此网站使用深色",
+                                        icon = if (on) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                    ) {
+                                        WebViewNightMode.setEnabledFor(currentUrl, !on)
+                                        darkRevision++
+                                    }
+                                }
                                 if (isWeb) {
                                     // 分享：纯文字「网页标题 + 链接」，走系统分享面板
                                     option("分享", icon = Icons.Default.Share) { shareWebPage(context, pageTitle, currentUrl) }
@@ -352,6 +376,10 @@ fun BrowserScreen(
                                             send(runCatching { com.xjtu.toolbox.util.AppJson.parseToJsonElement(raw).jsonPrimitive.content }.getOrDefault(""))
                                         } ?: send("")
                                     }
+                                    // 校内站在校外打不开：换成网关地址重开，网关会话由网页自己走统一认证
+                                    if (!WebVpnUtil.isWebVpnUrl(currentUrl)) option("通过 WebVPN 打开", icon = Icons.Default.VpnKey) {
+                                        webViewRef?.loadUrl(WebVpnUtil.toVpnUrl(currentUrl))
+                                    }
                                     option("在外部浏览器打开", icon = Icons.AutoMirrored.Filled.OpenInNew) {
                                         runCatching {
                                             context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(shareableUrl(currentUrl, WebVpnUtil))))
@@ -359,7 +387,7 @@ fun BrowserScreen(
                                     }
                                 }
                             }
-                        }
+                        } }
                     }
                     // 进度条贴着顶栏下沿；不加载时留一条同高的空白，网页不会跟着上下跳
                     Box(Modifier.fillMaxWidth().height(2.dp)) {
@@ -467,12 +495,20 @@ fun BrowserScreen(
                                 return true
                             }
                             if (url.startsWith("http://") || url.startsWith("https://")) {
+                                // 主框架跳到白名单外：拦下来，别把用户带出插件声明的站点
+                                if (request.isForMainFrame &&
+                                    !isOriginAllowed(url, allowedOrigins, allowSubdomains)
+                                ) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "这个插件只能待在 ${allowedOrigins.joinToString("、")} 里",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                    return true
+                                }
                                 return false
                             }
-                            try {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
-                                context.startActivity(intent)
-                            } catch (_: Exception) { }
+                            openExternalScheme(context, url, view)
                             return true
                         }
                     }
@@ -501,11 +537,14 @@ fun BrowserScreen(
                                     req: WebResourceRequest?
                                 ): Boolean {
                                     val u = req?.url?.toString() ?: return true
-                                    if (isCmsOneShotDownload(u)) {
-                                        val name = URLUtil.guessFileName(u, null, null)
-                                        saveHttpDownload.value(u, name, parent.settings.userAgentString)
-                                    } else {
-                                        parent.loadUrl(u)
+                                    when {
+                                        isCmsOneShotDownload(u) -> {
+                                            val name = URLUtil.guessFileName(u, null, null)
+                                            saveHttpDownload.value(u, name, parent.settings.userAgentString)
+                                        }
+                                        u.startsWith("http://") || u.startsWith("https://") -> parent.loadUrl(u)
+                                        // loadUrl 不经过 shouldOverrideUrlLoading，自定义 scheme 在这里直接交给系统
+                                        else -> openExternalScheme(context, u, parent)
                                     }
                                     tmp.destroy()
                                     return true
@@ -652,14 +691,43 @@ h.go=function(n){n=Number(n)||0;if(n<0)b.back(-n);else go(n);};})()"""
     }
 }
 
+/**
+ * 登录链上的一跳：统一认证、开放平台 OAuth、各站自己的 CAS / OAuth 入口和带一次性凭据的回调。
+ * 后退跳过它们：退到带 `ticket` / `code` 的回调上会把用过的凭据再交一次，站点只会报错。
+ */
 internal fun isAuthHop(url: String): Boolean {
     val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
     val host = uri.host?.lowercase().orEmpty()
+    val params = uri.rawQuery.orEmpty().split('&').map { it.substringBefore('=') }
     return host == "login.xjtu.edu.cn" || host == "cas.xjtu.edu.cn" ||
-        (host == "org.xjtu.edu.cn" && (uri.path.orEmpty().contains("login") || uri.path.orEmpty().startsWith("/openplatform/oauth/"))) ||
-        (host == "202.117.17.144" && (uri.path.orEmpty().startsWith("/web/login/") || uri.path.orEmpty().startsWith("/web/cas/"))) ||
-        (host == "webvpn.xjtu.edu.cn" && uri.path?.trimEnd('/') == "/login") ||
-        uri.rawQuery.orEmpty().split('&').any { it.substringBefore('=') == "ticket" }
+        "ticket" in params || ("code" in params && "state" in params) ||
+        AUTH_PATH.containsMatchIn(uri.rawPath.orEmpty().lowercase())
+}
+
+/** `/cas/login`、`/openplatform/oauth/`、`xjtuCASLogin`、`OAuthPage`、`cas-entrance.jsp`、`/web/cas/` 这类路径。 */
+private val AUTH_PATH = Regex("""login|oauth|/cas([/_.-]|$)|/sso([/_.-]|$)""")
+
+/**
+ * 网页要拉起别的 App（`intent://`、`weixin://`、`alipays://` 这类支付或登录回调）。
+ * `intent://` 按 Intent URI 解析，没装对应 App 时退回它给的 `browser_fallback_url`；
+ * 只放行可浏览的隐式 Intent，网页不能借此指定组件拉起本机任意页面。
+ */
+private fun openExternalScheme(context: android.content.Context, url: String, web: WebView?) {
+    val intent = runCatching {
+        if (url.startsWith("intent:", ignoreCase = true)) android.content.Intent.parseUri(url, android.content.Intent.URI_INTENT_SCHEME)
+        else android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+    }.getOrNull() ?: return
+    intent.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+    intent.component = null
+    intent.selector = null
+    try {
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        val fallback = intent.getStringExtra("browser_fallback_url")
+        if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) web?.loadUrl(fallback)
+        else Toast.makeText(context, "没有可以打开这个链接的应用", Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) {
+    }
 }
 
 /** 顶栏第二行显示的域名：WebVPN 代理地址换回原站域名，去掉 www.。 */
@@ -750,3 +818,59 @@ internal fun shareWebPage(context: android.content.Context, title: String, url: 
 
 /** 读当前页显示的文字。多取一些留给 [com.xjtu.toolbox.agent.AgentForward.webPage] 判断是否截断。 */
 private const val PAGE_TEXT_JS = "document.body ? document.body.innerText.slice(0, 20000) : ''"
+
+/** [url] 的主机是否在 [origins] 里（[allowSubdomains] 时连子域一起算）。 */
+private fun isOriginAllowed(url: String, origins: List<String>, allowSubdomains: Boolean): Boolean {
+    if (origins.isEmpty()) return true
+    val host = hostOf(url)?.lowercase() ?: return false
+    return origins.any { origin ->
+        val originHost = hostOf(origin)?.lowercase()
+        originHost != null && (host == originHost || (allowSubdomains && host.endsWith(".$originHost")))
+    }
+}
+
+/**
+ * 把内置浏览器这一页报给小岱：标题、链接、页面上看得见的文字，点小岱球时再附一张截图。
+ *
+ * 隐私：链接去掉查询串和锚点（ticket、token 常在那儿）；登录 / 认证页、页面上有密码框时只报标题和域名，
+ * 不读正文也不截图；正文用 innerText，不含输入框里填的东西。截图只进输入框的待发图片，用户看过才发。
+ */
+@Composable
+private fun PidaiBrowserReport(web: WebView?, url: () -> String, title: () -> String) {
+    var text by remember { mutableStateOf("") }
+    var sensitive by remember { mutableStateOf(false) }
+    val visible = com.xjtu.toolbox.ui.components.LocalPageVisible.current
+    // 页面会自己变（单页应用、下拉加载）：显示着的时候隔几秒重读一次
+    LaunchedEffect(web) {
+        val view = web ?: return@LaunchedEffect
+        while (true) {
+            if (visible.value) {
+                view.evaluateJavascript(PIDAI_PAGE_JS) { raw ->
+                    val obj = runCatching { com.xjtu.toolbox.util.AppJson.parseToJsonElement(
+                        com.xjtu.toolbox.util.AppJson.parseToJsonElement(raw).jsonPrimitive.content,
+                    ).jsonObject }.getOrNull() ?: return@evaluateJavascript
+                    text = obj["t"]?.jsonPrimitive?.content.orEmpty()
+                    sensitive = obj["pw"]?.jsonPrimitive?.content == "true"
+                }
+            }
+            // 正文常常晚于标题加载：读得勤一点，点球那一刻拿到的才是眼前这页
+            kotlinx.coroutines.delay(1500)
+        }
+    }
+    com.xjtu.toolbox.ui.components.ReportToPidai(
+        title = "内置浏览器",
+        hint = "要我帮你总结这一页吗？",
+        screenshotAllowed = { !sensitive && !isAuthHop(url()) },
+    ) {
+        val link = shareableUrl(url(), WebVpnUtil).substringBefore('#').substringBefore('?')
+        buildString {
+            append("网页标题：${title()}\n链接：$link\n")
+            if (sensitive || isAuthHop(url())) append("这是登录或认证页面，正文没有读取。")
+            else if (text.isNotBlank()) append("页面上显示的文字（节选）：\n").append(text.take(3000))
+        }
+    }
+}
+
+/** 页面可见文字（前 4000 字）+ 页面上有没有密码框。返回 JSON 字符串。 */
+private const val PIDAI_PAGE_JS = "JSON.stringify({t: document.body ? document.body.innerText.slice(0, 4000) : '', " +
+    "pw: !!document.querySelector('input[type=password]')})"

@@ -130,6 +130,14 @@ private class AppSettingsHost(
 
     override val agentPage: (@Composable (onBack: () -> Unit) -> Unit)? get() = agentPageImpl
 
+    /** 插件管理整页；只有 Android 端能加载 dex。 */
+    override val pluginsPage: (@Composable (onBack: () -> Unit) -> Unit) = { onBack ->
+        com.xjtu.toolbox.plugin.PluginsPage(
+            onBack = onBack,
+            onOpenDetail = { id -> com.xjtu.toolbox.plugin.PluginLauncher.openDetail?.invoke(id) },
+        )
+    }
+
     override val projectStoryPage: @Composable () -> Unit = { com.xjtu.toolbox.termreport.ProjectStoryBody(openUri) }
 
     override val versionText: String =
@@ -139,11 +147,7 @@ private class AppSettingsHost(
     override val honoredRows: Set<SettingsRow> = SettingsRow.entries.toSet()
 
     override val changelog: List<ChangelogEntry> = AppChangelog.ENTRIES.map { (version, log) ->
-        ChangelogEntry(
-            version = "v$version",
-            items = log.items.map { (emoji, text) -> "$emoji $text" } +
-                log.issues.map { "⚠️ 已知问题：$it" }
-        )
+        ChangelogSource.entry(version, log.items, log.issues)
     }
 
     override val scheduleSourceOptions: List<ScheduleSourceOption> =
@@ -372,6 +376,7 @@ private fun DataPrivacySection(context: Context, scope: CoroutineScope) {
     var cacheSizeText by remember { mutableStateOf("计算中…") }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var crashReportEnabled by remember { mutableStateOf(com.xjtu.toolbox.error.CrashReporter.isEnabled(context)) }
+    var widgetExamPlace by remember { mutableStateOf(com.xjtu.toolbox.widget.ScheduleWidgetUpdater.showExamPlace(context)) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -446,6 +451,16 @@ private fun DataPrivacySection(context: Context, scope: CoroutineScope) {
             onCheckedChange = {
                 crashReportEnabled = it
                 com.xjtu.toolbox.error.CrashReporter.setEnabled(context, it)
+            }
+        )
+        SwitchPreference(
+            title = "桌面小组件显示考场与座位号",
+            summary = "关闭时课表小组件只显示考试名称和时间；桌面谁都看得见，按需打开",
+            checked = widgetExamPlace,
+            startAction = { SettingsIcon(Icons.Default.EventSeat, SettingsColors.Teal) },
+            onCheckedChange = {
+                widgetExamPlace = it
+                com.xjtu.toolbox.widget.ScheduleWidgetUpdater.setShowExamPlace(context, it)
             }
         )
         ArrowPreference(
@@ -818,7 +833,7 @@ private fun NoticeSourceSheet(
             SwitchPreference(
                 title = "小岱给推送加标签",
                 summary = if (agentConfigured) "标出与你相关、要报名、可忽略。每批新通知调用一次你配置的模型，会消耗额度；通知标题和你的身份信息会发给模型"
-                else "先在小岱里配置模型才能开启",
+                else "要用小岱的模型来判断，还没配置",
                 checked = aiTags && agentConfigured,
                 onCheckedChange = { aiTags = it },
                 enabled = agentConfigured,

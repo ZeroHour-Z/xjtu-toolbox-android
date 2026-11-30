@@ -25,7 +25,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -33,17 +32,17 @@ data class AppUpdateInfo(
     val notes: String,
     val downloadUrl: String,
     val releaseUrl: String,
-    val channel: String = AppUpdater.CHANNEL_ALIYUN,
+    val channel: String = AppUpdater.CHANNEL_CLOUDFLARE,
     val channelLabel: String = AppUpdater.channelLabel(channel),
     val isPreview: Boolean = false,
     val sha256: String? = null,  // 小写十六进制，不带前缀
     val publishedAtMillis: Long = 0,
     val versionCode: Int = 0,
-    /** 阿里云清单里的备用下载地址，主地址失败时依次尝试。 */
+    /** 清单里的备用下载地址，主地址失败时依次尝试。 */
     val mirrors: List<String> = emptyList(),
 )
 
-/** 阿里云 OSS 上的 stable.json / preview.json 结构。 */
+/** Cloudflare R2 上的 stable.json / preview.json 结构。 */
 @Serializable
 data class UpdateManifest(
     val schema: Int = 0,
@@ -60,22 +59,19 @@ data class UpdateManifest(
 )
 
 object AppUpdater {
-    const val CHANNEL_ALIYUN = "aliyun"
-    const val CHANNEL_GITEE = "gitee"
+    const val CHANNEL_CLOUDFLARE = "cloudflare"
     const val CHANNEL_GITHUB = "github"
-    const val OSS_BASE_URL = "https://dzhz.zyxf.top/xjtu-toolbox"
+    const val R2_BASE_URL = "https://dl.dzhz.top"
     const val AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
 
     val channelKeys = listOf(
-        CHANNEL_ALIYUN,
+        CHANNEL_CLOUDFLARE,
         CHANNEL_GITHUB,
-        CHANNEL_GITEE,
     )
 
     val channelLabels = listOf(
-        "阿里云",
+        "Cloudflare",
         "GitHub",
-        "Gitee",
     )
 
     private val client = HttpClients.base.newBuilder()
@@ -85,7 +81,7 @@ object AppUpdater {
         .followSslRedirects(true)
         .build()
 
-    /** 清单很小，不能像 APK 下载一样等 120 秒；OSS 不可用时尽快回退。 */
+    /** 清单很小，不能像 APK 下载一样等 120 秒；R2 不可用时尽快回退。 */
     private val manifestClient = HttpClients.base.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -95,29 +91,18 @@ object AppUpdater {
 
     private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
-    private val githubDigestCache = ConcurrentHashMap<String, String>()
 
     fun normalizeChannel(channel: String?): String = when (channel?.trim()?.lowercase()) {
-        // 旧版本的 stable/beta 都走默认渠道；现在默认是阿里云。
-        CHANNEL_ALIYUN, "oss", "auto", "stable", "beta" -> CHANNEL_ALIYUN
         CHANNEL_GITHUB, "github_latest" -> CHANNEL_GITHUB
-        CHANNEL_GITEE, "gitee_latest" -> CHANNEL_GITEE
-        else -> CHANNEL_ALIYUN
+        // 旧版本的 stable/beta、已下线的 Gitee 和阿里云都走默认渠道。
+        else -> CHANNEL_CLOUDFLARE
     }
 
-    fun channelLabel(channel: String?): String = when (normalizeChannel(channel)) {
-        CHANNEL_ALIYUN -> "阿里云"
-        CHANNEL_GITHUB -> "GitHub"
-        CHANNEL_GITEE -> "Gitee"
-        else -> "阿里云"
-    }
+    fun channelLabel(channel: String?): String = channelLabels[channelKeys.indexOf(normalizeChannel(channel))]
 
-    fun releasesPageUrl(channel: String): String = when (normalizeChannel(channel)) {
-        CHANNEL_GITHUB -> "https://github.com/yeliqin666/xjtu-toolbox-android/releases/latest"
-        CHANNEL_GITEE -> "https://gitee.com/yeliqin666/xjtu-toolbox-android/releases"
-        // 阿里云清单自带 releaseUrl；拿不到时用 GitHub 发布页兜底。
-        else -> "https://github.com/yeliqin666/xjtu-toolbox-android/releases/latest"
-    }
+    /** 清单自带 releaseUrl；拿不到时用 GitHub 发布页兜底。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun releasesPageUrl(channel: String): String = "https://github.com/xjtu-dzhz/dzhz/releases/latest"
 
     /**
      * 拉当前渠道的最新 Release，不跟本机版本比。
@@ -127,34 +112,20 @@ object AppUpdater {
         channel: String,
         includePreview: Boolean = false,
     ): AppUpdateInfo = withContext(Dispatchers.IO) {
-        when (val normalized = normalizeChannel(channel)) {
-            CHANNEL_ALIYUN -> {
-                fetchAliyunLatest(includePreview)
-                    ?: if (includePreview) {
-                        // 预览版只有 GitHub Pre-release 有兜底；不能先退 Gitee 的稳定版。
-                        runCatching { fetchGithubLatest(true) }.getOrNull()
-                            ?: runCatching { fetchGiteeLatest() }.getOrNull()
-                    } else {
-                        // 正式版优先 Gitee（国内更稳），再退 GitHub。
-                        runCatching { fetchGiteeLatest() }.getOrNull()
-                            ?: fetchGithubLatest(false)
-                    }
-                    ?: error("检查更新失败")
-            }
-            CHANNEL_GITHUB -> fetchGithubLatest(includePreview)
-            else -> fetchGiteeLatest()
-        }
+        if (normalizeChannel(channel) == CHANNEL_GITHUB) fetchGithubLatest(includePreview)
+        else fetchCloudflareLatest(includePreview)
+            ?: fetchFallbackLatest(includePreview)
+            ?: error("检查更新失败")
     }
 
-    /** OSS 清单不可用或字段非法时返回 null，交给 Gitee/GitHub 兜底。 */
-    private fun fetchAliyunLatest(includePreview: Boolean): AppUpdateInfo? {
-        val stable = fetchOssManifest("$OSS_BASE_URL/stable.json")
-        val preview = if (includePreview) {
-            fetchOssManifest("$OSS_BASE_URL/preview.json")
-        } else {
-            null
-        }
-        return pickNewestManifest(stable, preview)?.toUpdateInfo()
+    private suspend fun fetchFallbackLatest(includePreview: Boolean): AppUpdateInfo? =
+        runCatching { fetchGithubLatest(includePreview) }.getOrNull()
+
+    /** 清单不可用或字段非法时返回 null，交给 GitHub 兜底。 */
+    private fun fetchCloudflareLatest(includePreview: Boolean): AppUpdateInfo? {
+        val stable = fetchManifest("$R2_BASE_URL/stable.json")
+        val preview = if (includePreview) fetchManifest("$R2_BASE_URL/preview.json") else null
+        return pickNewestManifest(stable, preview)?.toUpdateInfo(CHANNEL_CLOUDFLARE)
     }
 
     internal fun pickNewestManifest(a: UpdateManifest?, b: UpdateManifest?): UpdateManifest? =
@@ -171,21 +142,21 @@ object AppUpdater {
     private fun UpdateManifest.publishedAtMillis(): Long =
         runCatching { java.time.Instant.parse(publishedAt).toEpochMilli() }.getOrDefault(0)
 
-    private fun UpdateManifest.toUpdateInfo(): AppUpdateInfo = AppUpdateInfo(
+    private fun UpdateManifest.toUpdateInfo(channel: String): AppUpdateInfo = AppUpdateInfo(
         version = versionName,
         notes = notes,
         downloadUrl = apkUrl,
         releaseUrl = releaseUrl,
-        channel = CHANNEL_ALIYUN,
-        channelLabel = channelLabel(CHANNEL_ALIYUN),
-        isPreview = channel == "preview",
+        channel = channel,
+        channelLabel = channelLabel(channel),
+        isPreview = this.channel == "preview",
         sha256 = sha256,
         publishedAtMillis = publishedAtMillis(),
         versionCode = versionCode,
         mirrors = mirrors.filter { it.startsWith("https://") }.distinct(),
     )
 
-    private fun fetchOssManifest(url: String): UpdateManifest? {
+    private fun fetchManifest(url: String): UpdateManifest? {
         return try {
             val body = manifestClient.newCall(
                 Request.Builder()
@@ -197,14 +168,14 @@ object AppUpdater {
                 if (!response.isSuccessful) return null
                 response.body?.string() ?: return null
             }
-            parseOssManifest(body)
+            parseManifest(body)
         } catch (_: Exception) {
             null
         }
     }
 
     /** 解析并校验清单；测试也直接用它。 */
-    internal fun parseOssManifest(body: String): UpdateManifest? = runCatching {
+    internal fun parseManifest(body: String): UpdateManifest? = runCatching {
         val manifest = AppJson.decodeFromString<UpdateManifest>(body)
         require(manifest.schema == 1) { "unsupported manifest schema" }
         require(manifest.versionName.isNotBlank()) { "versionName missing" }
@@ -217,29 +188,12 @@ object AppUpdater {
         includePreview: Boolean,
     ): AppUpdateInfo {
         if (includePreview) {
-            val url = "https://api.github.com/repos/yeliqin666/xjtu-toolbox-android/releases?per_page=30"
+            val url = "https://api.github.com/repos/xjtu-dzhz/dzhz/releases?per_page=30"
             val array = AppJson.parseToJsonElement(fetchText(url)).jsonArray
             pickRelease(array, BuildConfig.VERSION_NAME, includePreview = true)
                 ?.let { return it }
         }
-        return fetchRelease(CHANNEL_GITHUB).info
-    }
-
-    private suspend fun fetchGiteeLatest(): AppUpdateInfo {
-        val primary = fetchRelease(CHANNEL_GITEE)
-        if (!primary.hasApkAsset) {
-            val github = runCatching { fetchRelease(CHANNEL_GITHUB) }.getOrNull()
-            if (github?.hasApkAsset == true) {
-                return primary.info.copy(
-                    downloadUrl = github.info.downloadUrl,
-                    sha256 = github.info.sha256,
-                )
-            }
-        }
-        if (primary.info.sha256 == null) {
-            return primary.info.copy(sha256 = fetchGithubDigestByTag(primary.info.version))
-        }
-        return primary.info
+        return fetchGithubRelease()
     }
 
     private fun fetchText(url: String, accept: String = "application/json"): String =
@@ -322,7 +276,7 @@ object AppUpdater {
             }
 
             val finalDownloadUrl = downloadUrl
-                ?: "https://github.com/yeliqin666/xjtu-toolbox-android/releases/download/v$version/app-release.apk"
+                ?: "https://github.com/xjtu-dzhz/dzhz/releases/download/v$version/app-release.apk"
 
             candidates += AppUpdateInfo(
                 version = version,
@@ -347,14 +301,9 @@ object AppUpdater {
         }
     }
 
-    private suspend fun fetchRelease(channel: String): ParsedRelease {
-        val url = if (channel == CHANNEL_GITHUB) {
-            "https://api.github.com/repos/yeliqin666/xjtu-toolbox-android/releases/latest"
-        } else {
-            "https://gitee.com/api/v5/repos/yeliqin666/xjtu-toolbox-android/releases/latest"
-        }
-        return AppJson.parseToJsonElement(fetchText(url)).jsonObject.toParsedRelease(channel)
-    }
+    private fun fetchGithubRelease(): AppUpdateInfo =
+        AppJson.parseToJsonElement(fetchText("https://api.github.com/repos/xjtu-dzhz/dzhz/releases/latest"))
+            .jsonObject.toUpdateInfo()
 
     private fun sha256Hex(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -482,12 +431,7 @@ object AppUpdater {
         )
     }
 
-    private data class ParsedRelease(
-        val info: AppUpdateInfo,
-        val hasApkAsset: Boolean,
-    )
-
-    private fun JsonObject.toParsedRelease(channel: String): ParsedRelease {
+    private fun JsonObject.toUpdateInfo(): AppUpdateInfo {
         val version = get("tag_name")?.stringValue?.removePrefix("v")
             ?: error("版本信息缺失")
         val apkAsset = arr("assets")
@@ -495,59 +439,21 @@ object AppUpdater {
             ?.firstOrNull { asset ->
                 asset.get("name")?.stringValue?.endsWith(".apk", ignoreCase = true) == true
             }
-        val downloadUrl = apkAsset?.get("browser_download_url")?.stringValue
-            ?: if (channel.startsWith("github")) {
-                "https://github.com/yeliqin666/xjtu-toolbox-android/releases/download/v$version/app-release.apk"
-            } else {
-                "https://gitee.com/yeliqin666/xjtu-toolbox-android/releases/download/v$version/app-release.apk"
-            }
-        val sha256 = apkAsset
-            ?.get("digest")
-            ?.stringValue
-            ?.removePrefix("sha256:")
-            ?.trim()
-            ?.lowercase()
-            ?.takeIf { it.length == 64 }
-        return ParsedRelease(
-            info = AppUpdateInfo(
-                version = version,
-                notes = get("body")?.stringValue.orEmpty(),
-                downloadUrl = downloadUrl,
-                releaseUrl = get("html_url")?.stringValue.orEmpty(),
-                channel = channel,
-                channelLabel = channelLabel(channel),
-                sha256 = sha256,
-            ),
-            hasApkAsset = apkAsset != null,
+        return AppUpdateInfo(
+            version = version,
+            notes = get("body")?.stringValue.orEmpty(),
+            downloadUrl = apkAsset?.get("browser_download_url")?.stringValue
+                ?: "https://github.com/xjtu-dzhz/dzhz/releases/download/v$version/app-release.apk",
+            releaseUrl = get("html_url")?.stringValue.orEmpty(),
+            channel = CHANNEL_GITHUB,
+            channelLabel = channelLabel(CHANNEL_GITHUB),
+            sha256 = apkAsset
+                ?.get("digest")
+                ?.stringValue
+                ?.removePrefix("sha256:")
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it.length == 64 },
         )
-    }
-
-    private suspend fun fetchGithubDigestByTag(version: String): String? {
-        githubDigestCache[version]?.let { return it }
-        val digest = runCatching {
-            val url = "https://api.github.com/repos/yeliqin666/xjtu-toolbox-android/releases/tags/v$version"
-            val body = client.newCall(
-                Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "XJTUToolBox/${BuildConfig.VERSION_NAME}")
-                    .build()
-            ).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                response.body?.string() ?: return@runCatching null
-            }
-            AppJson.parseToJsonElement(body).jsonObject
-                .arr("assets")
-                ?.mapNotNull { it as? JsonObject }
-                ?.firstOrNull { it.get("name")?.stringValue?.endsWith(".apk", true) == true }
-                ?.get("digest")?.stringValue
-                ?.removePrefix("sha256:")?.lowercase()
-                ?.takeIf { it.length == 64 }
-        }.getOrNull()
-
-        if (digest != null) {
-            githubDigestCache[version] = digest
-        }
-        return digest
     }
 }

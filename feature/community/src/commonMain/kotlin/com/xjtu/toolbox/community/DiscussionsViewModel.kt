@@ -25,7 +25,9 @@ data class DiscussionsUiState(
     val title: String = "",
     val body: String = "",
     val categoryId: String? = null,
-    /** 列表按哪个分类筛选，null 为全部。 */
+    /** 选中的分区，空为全部讨论。 */
+    val sections: Set<DiscussionSection> = emptySet(),
+    /** 在所选分区里再按哪个分类筛选，null 为不限。 */
     val filter: String? = null,
     val stateFilter: DiscussionStateFilter = DiscussionStateFilter.OPEN,
     val sort: DiscussionSort = DiscussionSort.UPDATED,
@@ -37,7 +39,15 @@ data class DiscussionsUiState(
     val submitMessage: String? = null,
     val composing: Boolean = false,
     val created: GithubDiscussion? = null
-)
+) {
+    /** 列表限定在哪些分类里，空为不限。 */
+    internal fun scope(): List<GithubDiscussionCategory> {
+        if (filter != null) return categories.filter { it.id == filter }
+        if (sections.isEmpty()) return emptyList()
+        val selected = discussionSections(categories).filterKeys { it in sections }.values.flatten()
+        return if (selected.size == categories.distinctBy { it.id }.size) emptyList() else selected
+    }
+}
 
 class DiscussionsViewModel(
     private val owner: String,
@@ -84,18 +94,26 @@ class DiscussionsViewModel(
         saveDraft()
     }
 
+    private fun DiscussionsUiState.listQuery(): DiscussionQuery {
+        val scope = scope()
+        // 单个分类的普通列表按 ID 查，按作者或多个分类查要走搜索，用分类名称
+        val search = author != null || scope.size > 1
+        return DiscussionQuery(
+            categoryId = scope.singleOrNull()?.id?.takeUnless { search },
+            categoryNames = if (search) scope.map { it.name } else emptyList(),
+            state = stateFilter,
+            sort = sort,
+            author = author,
+        )
+    }
+
     fun load(more: Boolean = false) {
         val current = mutable.value
         if (current.loading || (more && current.nextCursor == null)) return
         val cursor = if (more) current.nextCursor else null
         mutable.update { it.copy(loading = true, loadError = false) }
         loadJob = viewModelScope.launch {
-            val query = DiscussionQuery(
-                categoryId = current.filter,
-                categoryName = current.categories.firstOrNull { it.id == current.filter }?.name,
-                state = current.stateFilter, sort = current.sort, author = current.author,
-            )
-            val result = repository.list(owner, name, cursor, query)
+            val result = repository.list(owner, name, cursor, current.listQuery())
             if (!isActive) return@launch
             result.fold(onSuccess = { page ->
                 mutable.update { it.copy(loading = false, repositoryId = page.repositoryId,
@@ -113,8 +131,24 @@ class DiscussionsViewModel(
         load()
     }
 
+    /** 选分类；还没选分区时顺带进入该分类所在的分区。 */
     fun selectFilter(categoryId: String?) {
-        if (mutable.value.filter != categoryId) refilter { it.copy(filter = categoryId) }
+        val state = mutable.value
+        if (state.filter == categoryId) return
+        val sections = state.sections.ifEmpty {
+            discussionSections(state.categories).filterValues { list -> list.any { it.id == categoryId } }.keys
+        }
+        navigate(state.copy(sections = sections, filter = categoryId))
+    }
+
+    fun selectSections(value: Set<DiscussionSection>) {
+        val state = mutable.value
+        if (state.sections != value) navigate(state.copy(sections = value, filter = null))
+    }
+
+    /** 查询没变（如勾满所有分区等于全部）就只换选中态，不重新加载。 */
+    private fun navigate(updated: DiscussionsUiState) {
+        if (updated.listQuery() != mutable.value.listQuery()) refilter { updated } else mutable.value = updated
     }
 
     fun selectState(value: DiscussionStateFilter) {
@@ -144,8 +178,15 @@ class DiscussionsViewModel(
         categoriesJob = viewModelScope.launch {
             val result = repository.categories(owner, name)
             if (!isActive) return@launch
-            result.fold(onSuccess = { values -> mutable.update { it.copy(categories = values, categoriesError = false) } },
-                onFailure = { mutable.update { it.copy(categoriesError = true) } })
+            result.fold(onSuccess = { categories ->
+                val current = mutable.value
+                val filter = current.filter?.takeIf { id -> categories.any { it.id == id } }
+                val available = discussionSections(categories).keys
+                navigate(current.copy(
+                    categories = categories, categoriesError = false, filter = filter,
+                    sections = current.sections.filterTo(linkedSetOf()) { it in available },
+                ))
+            }, onFailure = { mutable.update { it.copy(categoriesError = true) } })
         }
     }
 
@@ -168,9 +209,22 @@ class DiscussionsViewModel(
         createJob = viewModelScope.launch {
             val result = repository.create(repositoryId, category.id, current.title, current.body)
             if (!isActive) return@launch
-            result.fold(onSuccess = { created -> mutable.update { it.copy(submitting = false,
-                items = it.items.partition(GithubDiscussion::pinned).let { (pinned, rest) -> pinned + created + rest }, created = created,
-                title = "", body = "", categoryId = null, composing = false) }; saveDraft() },
+            result.fold(onSuccess = { created ->
+                mutable.update { state ->
+                    val scope = state.scope()
+                    val items = if (scope.isEmpty() || scope.any { it.id == created.category.id }) {
+                        val (pinned, rest) = state.items.partition(GithubDiscussion::pinned)
+                        pinned + created + rest
+                    } else {
+                        state.items
+                    }
+                    state.copy(
+                        submitting = false, items = items, created = created,
+                        title = "", body = "", categoryId = null, composing = false,
+                    )
+                }
+                saveDraft()
+            },
                 onFailure = { error -> mutable.update { it.copy(submitting = false, submitError = true,
                     submitMessage = (error as? GithubDiscussionException)?.message) } })
         }

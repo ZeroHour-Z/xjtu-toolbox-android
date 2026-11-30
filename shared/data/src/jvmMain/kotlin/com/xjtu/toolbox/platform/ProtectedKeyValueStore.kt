@@ -2,15 +2,59 @@ package com.xjtu.toolbox.platform
 
 import java.util.Base64
 
-/** 给任意 [KeyValueStore] 套一层凭据保护：写下去的值先交给 [SecretProtector] 保护，读回来的值再解开。 */
+/**
+ * 给任意 [KeyValueStore] 套一层凭据保护：写下去的值先交给 [SecretProtector] 保护，读回来的值再解开。
+ *
+ * 解不开默认抛；[unreadableAsMissing] 时当作没有，给重新登录就能再得到的会话数据用。
+ */
 internal class ProtectedKeyValueStore(
     private val delegate: KeyValueStore,
     private val protector: SecretProtector?,
+    private val protectedKeys: Set<String>? = null,
+    private val unreadableAsMissing: Boolean = false,
 ) : KeyValueStore {
 
-    override fun getString(key: String): String? = delegate.getString(key)?.let(::open)
+    private fun protects(key: String) = protectedKeys == null || key in protectedKeys
 
-    override fun putString(key: String, value: String?) = delegate.putString(key, value?.let(::seal))
+    /** 旧明文只转换一次；多个包装器共用底层存储，迁移与写入不能交错。 */
+    internal fun migratePlaintext(key: String) = synchronized(delegate) {
+        if (protector == null || !protects(key) || !StoreWriteGate.allowsWrites) return@synchronized
+        val stored = delegate.getString(key) ?: return@synchronized
+        if (!stored.startsWith(ENVELOPE_PREFIX)) putString(key, stored)
+    }
+
+    /** 把现有的旧明文全部转成密文。 */
+    internal fun migratePlaintext() = delegate.keys().forEach { migratePlaintext(it) }
+
+    override fun getString(key: String): String? {
+        val stored = delegate.getString(key) ?: return null
+        if (!protects(key)) return stored
+        return try {
+            open(stored)
+        } catch (e: SecretProtectionException) {
+            if (!unreadableAsMissing) throw e
+            Log.w("SecureStore", "「$key」解不开，按没有处理", e)
+            null
+        }
+    }
+
+    override fun keys(): Set<String> = delegate.keys()
+
+    override fun putString(key: String, value: String?) = synchronized(delegate) {
+        if (value != null && protects(key)) {
+            refuseDowngrade(key)
+            delegate.putString(key, seal(value))
+        } else {
+            delegate.putString(key, value)
+        }
+    }
+
+    /** 取不到钥匙环里的密钥只是暂时的，不能拿明文盖掉之后还解得开的密文。 */
+    private fun refuseDowngrade(key: String) {
+        if (protector == null && delegate.getString(key)?.startsWith(SECRET_SERVICE_PREFIX) == true) {
+            throw SecretProtectionException("系统钥匙环不可用，「$key」没有写入")
+        }
+    }
 
     override fun getBoolean(key: String, default: Boolean): Boolean =
         getString(key)?.toBooleanStrictOrNull() ?: default
@@ -27,13 +71,13 @@ internal class ProtectedKeyValueStore(
 
     override fun putStringSet(key: String, value: Set<String>) = putString(key, value.joinToString("\u0000"))
 
-    override fun remove(key: String) = delegate.remove(key)
+    override fun remove(key: String) = synchronized(delegate) { delegate.remove(key) }
 
     override fun contains(key: String): Boolean = delegate.contains(key)
 
-    override fun clear() = delegate.clear()
+    override fun clear() = synchronized(delegate) { delegate.clear() }
 
-    /** 明文 → 盘上的值。**没有保护器就原样写**（Linux 的现状；见类 KDoc 第二段）。 */
+    /** 明文 → 盘上的值。没有保护器就原样写，靠文件权限 0600。 */
     private fun seal(value: String): String {
         val local = protector ?: return value
         val sealed = try {
@@ -84,6 +128,8 @@ internal class ProtectedKeyValueStore(
 
         /** 前缀之后紧跟保护器 id，用冒号与 base64 载荷分开。 */
         const val ID_SEPARATOR = ':'
+
+        const val SECRET_SERVICE_PREFIX = ENVELOPE_PREFIX + SecretServiceProtector.ID + ID_SEPARATOR
     }
 }
 

@@ -1,23 +1,96 @@
 name: PR Gate
 
-# 唯一的 PR 门禁：一次 Gradle 调用跑完安卓编译与各端测试，--continue 让所有失败一次报全。
-# 安卓出包由 build.yml 在推送时做；桌面安装包只在打包配置变动时由 desktop-*.yml 出。
+# 唯一的 PR 门禁：app / jvm / wasm 三个 job 并行跑，再由名为 gate 的汇总 job 收口。
+#
+#   app  —— :app 编译 + 单测（Robolectric 离屏布局）+ Debug APK
+#   jvm  —— 各模块 jvmTest + :server:test + :desktop:test
+#   wasm —— :web 的 wasmJs 浏览器测试
+#
+# 三个 job 各自独占一个 4 核 runner（以前全塞在一个 job 里排队，测试只吃一个核）。
+# `changes` 按改动路径决定哪些 job 需要跑：只有 app/ feature/ server/ desktop/ web/
+# 这些叶子目录的改动才降级，core/ shared/ data/ testkit/ plugin/ build-logic/ gradle/
+# 以及任何没见过的顶层目录一律全跑。
+#
+# ⚠️ PR 的必过检查名固定是 `gate`（ruleset 认的就是这个名字），拆 job 时汇总 job 必须留着，
+#    并且「skipped」只有在 changes 说不用跑时才算通过。
+# ⚠️ pull_request 不要加 paths-ignore：纯文档 PR 会连 workflow 都不触发，必过检查 gate
+#    永远不出现，PR 直接卡住。改成让 changes 判成全部跳过，gate 半分钟内绿。
 
 on:
-  pull_request:
+  push:
+    branches:
+      - dev
+    # 纯文档 / CI 模板 / 非构建类机器人 workflow 的 dev 推送不必跑门禁。
     paths-ignore:
       - '**.md'
       - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/DISCUSSION_TEMPLATE/**'
+      - '.github/scripts/**'
+      - '!.github/scripts/pr_gate_changes.py'
+      - '.github/workflows/announce.yml'
+      - '.github/workflows/sync-announce.yml'
+      - '.github/workflows/discussion-commands.yml'
+      - '.github/workflows/vote-tally.yml'
+  pull_request:
   workflow_dispatch:
+    inputs:
+      no_cache:
+        description: "关掉 Gradle 缓存：同一个 commit 冷跑一次，用来对比新旧流程的真实耗时"
+        type: boolean
+        default: false
 
 concurrency:
   group: pr-gate-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  # PR 和普通分支只读缓存；main / dev 可以写（dev 推送顺便给 PR 预热）。
+  CACHE_READ_ONLY: >-
+    ${{ github.event_name == 'pull_request' ||
+        (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev') }}
+
 jobs:
-  gate:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+      jvm: ${{ steps.filter.outputs.jvm }}
+      wasm: ${{ steps.filter.outputs.wasm }}
+      jvm_tasks: ${{ steps.filter.outputs.jvm_tasks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 按改动路径决定要跑哪些 job 与 jvm 任务
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci/full') }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/pr_gate_changes.py --self-test
+          python3 .github/scripts/pr_gate_changes.py
+
+  app:
+    name: app
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # 草稿 PR 默认不出 Debug APK（省 ~30s），要装到手机上验就往 PR 贴 ci/apk 标签。
+      WITH_APK: >-
+        ${{ github.event_name != 'pull_request' ||
+            !github.event.pull_request.draft ||
+            contains(github.event.pull_request.labels.*.name, 'ci/apk') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +100,9 @@ jobs:
           distribution: "temurin"
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ env.CACHE_READ_ONLY == 'true' }}
+          cache-disabled: ${{ inputs.no_cache == true }}
 
       # 与 build.yml 一致：compileSdk 37 不在镜像里
       - name: 装 Android SDK 37
@@ -40,22 +116,165 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends fonts-noto-cjk
           fc-list :lang=zh | grep -q . || { echo "::error::装完 fonts-noto-cjk 仍查不到中文字体"; exit 1; }
 
-      # :app:compileDebugKotlin 顺带编出所有共享模块的 android 变体；jvmTest 按任务名选中所有 KMP 模块；
-      # :web:wasmJsBrowserTest 顺带证明 :core 等 commonMain 能编到 wasm。
-      - name: 编译与测试
-        run: >-
-          ./gradlew --continue
-          :app:compileDebugKotlin
-          jvmTest :server:test :desktop:test
-          :web:wasmJsBrowserTest
+      - name: 编译、单测（必要时连 Debug APK）
+        run: |
+          TASKS=":app:compileDebugKotlin :app:testDebugUnitTest"
+          if [ "$WITH_APK" = "true" ]; then TASKS="$TASKS :app:assembleDebug"; fi
+          echo "gradle $TASKS"
+          ./gradlew --continue -PdebugSuffix -PtestForks=2 $TASKS
+
+      - name: 上传 Debug APK
+        if: always() && env.WITH_APK == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-${{ github.event.pull_request.number || github.run_number }}-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: 失败时保留测试报告
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: pr-gate-reports
+          name: pr-gate-reports-app
           retention-days: 7
           if-no-files-found: warn
           path: |
             **/build/reports/tests/**
             **/build/test-results/**
+
+  jvm:
+    name: jvm
+    needs: changes
+    if: needs.changes.outputs.jvm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ env.CACHE_READ_ONLY == 'true' }}
+          cache-disabled: ${{ inputs.no_cache == true }}
+
+      # :core / :data 带 android 目标，配置阶段就得有 SDK。
+      - name: 装 Android SDK 37
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-37.0" "build-tools;37.0.0" --channel=3 > /dev/null
+
+      # 桌面端测试里有离屏渲染的断言，中文字宽同样要量。
+      - name: 装中日字体
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends fonts-noto-cjk
+          fc-list :lang=zh | grep -q . || { echo "::error::装完 fonts-noto-cjk 仍查不到中文字体"; exit 1; }
+
+      # :server:test 是这里的长尾（单 fork ~215s），给它 3 个 fork。
+      # jvm_tasks 由 changes job 按改动模块收窄（仅改单个 feature/* 时只跑对应 :feature:<name>:jvmTest；
+      # 公共层改动、未知路径、ci/full 标签或非 PR 事件时退回全量 jvmTest :server:test :desktop:test）。
+      - name: JVM 测试
+        env:
+          JVM_TASKS: ${{ needs.changes.outputs.jvm_tasks }}
+        run: |
+          set -euo pipefail
+          TASKS="${JVM_TASKS:-jvmTest :server:test :desktop:test}"
+          echo "gradle $TASKS"
+          ./gradlew --continue -PtestForks=3 $TASKS
+
+      - name: 失败时保留测试报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-gate-reports-jvm
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            **/build/reports/tests/**
+            **/build/test-results/**
+
+  wasm:
+    name: wasm
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ env.CACHE_READ_ONLY == 'true' }}
+          cache-disabled: ${{ inputs.no_cache == true }}
+
+      - name: 装 Android SDK 37
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-37.0" "build-tools;37.0.0" --channel=3 > /dev/null
+
+      # 镜像里自带 Chrome；web/build.gradle.kts 会自己去 /usr/bin/google-chrome 找，
+      # Karma 用 ChromeHeadlessNoSandbox 跑。
+      - name: wasm 浏览器测试
+        run: ./gradlew --continue :web:wasmJsBrowserTest
+
+      - name: 失败时保留测试报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-gate-reports-wasm
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            **/build/reports/tests/**
+            **/build/test-results/**
+
+  # ruleset 认的必过检查名就是 `gate`：改动别动这个 job 的名字，
+  # 也别把它改成 matrix —— 名字一变门禁就形同虚设。
+  gate:
+    name: gate
+    needs: [changes, app, jvm, wasm]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 汇总
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          APP: ${{ needs.app.result }}
+          JVM: ${{ needs.jvm.result }}
+          WASM: ${{ needs.wasm.result }}
+          WANT_APP: ${{ needs.changes.outputs.app }}
+          WANT_JVM: ${{ needs.changes.outputs.jvm }}
+          WANT_WASM: ${{ needs.changes.outputs.wasm }}
+        run: |
+          set -u
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::changes job 没跑成（$CHANGES），门禁结果不可信"
+            exit 1
+          fi
+          fail=0
+          check() { # 名字 结果 是否本该运行
+            case "$2" in
+              success) echo "$1: 通过" ;;
+              skipped)
+                if [ "$3" = "true" ]; then
+                  echo "::error::$1 本该运行却被跳过"; return 1
+                fi
+                echo "$1: 按需跳过" ;;
+              *) echo "::error::$1: $2"; return 1 ;;
+            esac
+          }
+          check app  "$APP"  "$WANT_APP"  || fail=1
+          check jvm  "$JVM"  "$WANT_JVM"  || fail=1
+          check wasm "$WASM" "$WANT_WASM" || fail=1
+          exit $fail

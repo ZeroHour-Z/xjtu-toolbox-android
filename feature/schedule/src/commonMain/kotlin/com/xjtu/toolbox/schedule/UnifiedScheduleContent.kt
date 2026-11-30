@@ -2,6 +2,7 @@ package com.xjtu.toolbox.schedule
 
 import com.xjtu.toolbox.ui.components.enterOnce
 import com.xjtu.toolbox.ui.components.GapNote
+import com.xjtu.toolbox.ui.components.stableLazyListKeys
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
@@ -16,8 +17,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import com.xjtu.toolbox.inbox.SelfTodo
+import com.xjtu.toolbox.inbox.SelfTodoRules
+import com.xjtu.toolbox.inbox.SelfTodoStore
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.xjtu.toolbox.lms.LmsDue
 import com.xjtu.toolbox.lms.remaining
 import com.xjtu.toolbox.nav.AppRoute
@@ -106,11 +116,21 @@ fun TodayTimeline(
 ) {
     val courseColors = rememberCourseColors(allCourseNames)
     val isSummer = remember(today) { XjtuTime.isSummerTime(today.monthNumber) }
-    val entries = remember(courses, exams, today, todayHomework, calendarEvents) {
+    // 今天的自建待办（含排日程、小岱精选加进来的）：存储一改动就重读（#545）
+    val todoRevision = SelfTodoStore.revision
+    val (untimedTodos, timedTodos) = remember(today, todoRevision) { todayTodosOf(SelfTodoStore.open(), today) }
+    var openedTodo by remember { mutableStateOf<SelfTodo?>(null) }
+    val completeTodo: (SelfTodo) -> Unit = { t ->
+        SelfTodoStore.complete(t.id)
+        if (openedTodo?.id == t.id) openedTodo = null
+        com.xjtu.toolbox.platform.showBriefMessage("已完成：${stripDatePrefix(t.title)}")
+    }
+    val entries = remember(courses, exams, today, todayHomework, calendarEvents, timedTodos) {
         val dow = today.dayOfWeek.ordinal + 1
         val fromCourses = courses.filter { it.dayOfWeek == dow }.map { c ->
             val (start, end) = c.clockMinutes(isSummer)
             TimelineEntry(
+                identity = "course:${c.courseCode.ifBlank { c.courseName }}:${c.dayOfWeek}:$start:$end",
                 startMinute = start,
                 endMinute = end,
                 title = c.courseName,
@@ -120,18 +140,19 @@ fun TodayTimeline(
                 course = c,
             )
         }
-        val fromExams = exams
-            .filter { ExamCountdown.parseDate(it.examDate) == today }
-            .map { e ->
+        val fromExams = ExamSchedule.onDate(exams, today)
+            .map { entry ->
+                val e = entry.exam
+                val showRawTime = entry.startMinute == null && e.examTime.isNotBlank()
                 TimelineEntry(
-                    // 考试时间是 "14:30-16:30" 这类文本，解析不出就排到最后，
-                    // 不猜时间——排错位置比排在末尾更误导人。
-                    startMinute = parseExamStart(e.examTime) ?: 24 * 60,
-                    endMinute = 0,
-                    title = e.courseName,
+                    identity = "exam:${e.courseCode.ifBlank { e.courseName }}:${e.examDate}:${e.examTime}",
+                    // 考试时间解析不出就排到最后，不猜时间——排错位置比排在末尾更误导人。
+                    startMinute = entry.startMinute ?: 24 * 60,
+                    endMinute = entry.endMinute ?: 0,
+                    title = e.courseName.ifBlank { "考试" },
                     place = e.location,
                     detail = listOfNotNull(
-                        e.examTime.takeIf { it.isNotBlank() },
+                        e.examTime.takeIf { showRawTime },
                         e.seatNumber.takeIf { it.isNotBlank() }?.let { "座位 $it" },
                     ).joinToString("  "),
                     kind = EntryKind.EXAM,
@@ -145,9 +166,10 @@ fun TodayTimeline(
                 val zoned = deadline.toLocalDateTime(CampusTimeZone)
                 if (zoned.date != today) return@mapNotNull null
                 TimelineEntry(
+                    identity = "homework:${hw.courseId}:${hw.activityId}",
                     startMinute = zoned.hour * 60 + zoned.minute,
                     endMinute = 0,
-                    title = "[${hw.courseName}] ${hw.title}",
+                    title = "[${hw.courseName}] ${stripDatePrefix(hw.title)}",
                     place = "",
                     detail = "${formatTwoDigits(zoned.hour)}:${formatTwoDigits(zoned.minute)} 截止",
                     kind = EntryKind.HOMEWORK,
@@ -158,9 +180,10 @@ fun TodayTimeline(
         val fromCalendar = calendarSlicesOn(today, calendarEvents).map { slice ->
             val e = slice.event
             TimelineEntry(
+                identity = "calendar:$e",
                 startMinute = slice.startMinute,
                 endMinute = slice.endMinute,
-                title = e.title,
+                title = stripDatePrefix(e.title),
                 place = e.location,
                 detail = listOfNotNull(
                     e.calendarName.takeIf { it.isNotBlank() },
@@ -171,9 +194,30 @@ fun TodayTimeline(
                 allDay = slice.allDay,
             )
         }
+        val fromTodos = timedTodos.map { (t, minute) ->
+            TimelineEntry(
+                identity = "todo:${t.id}",
+                startMinute = minute,
+                endMinute = 0,
+                title = stripDatePrefix(t.title),
+                place = "",
+                detail = "${formatMinute(minute)} 截止",
+                kind = EntryKind.TODO,
+                course = null,
+                todo = t,
+            )
+        }
         // 全天的排最前面：它不占某个时刻，是这一天的背景（画的时候单独成一组，不进时间轴）
-        (fromCourses + fromExams + fromHomework + fromCalendar)
+        (fromCourses + fromExams + fromHomework + fromCalendar + fromTodos)
             .sortedWith(compareBy<TimelineEntry> { !it.allDay }.thenBy { it.startMinute })
+    }
+
+    val allDayEntries = remember(entries) { entries.filter { it.allDay } }
+    val timedEntries = remember(entries) { entries.filterNot { it.allDay } }
+    val allDayKeys = remember(allDayEntries) { allDayEntries.stableLazyListKeys { "all_day:${it.identity}" } }
+    val timedKeys = remember(timedEntries) { timedEntries.stableLazyListKeys { "timed:${it.identity}" } }
+    val upcomingKeys = remember(upcoming) {
+        upcoming.stableLazyListKeys { "upcoming:${it.kind}:${it.at}:${it.route ?: it.title}" }
     }
 
     // 屁岱排今天：本地已有的课、考试、截止直接交给它
@@ -189,15 +233,21 @@ fun TodayTimeline(
                     EntryKind.EXAM -> "考试 ${e.title}"
                     EntryKind.HOMEWORK -> "作业截止 ${e.title}"
                     EntryKind.CALENDAR -> "日历日程 ${e.title}"
+                    EntryKind.TODO -> "待办截止 ${e.title}"
                 }
                 "$time｜$what｜${e.place}"
-            },
+            } + untimedTodos.map { "今天内｜待办 ${stripDatePrefix(it.title)}｜" },
             upcoming,
         )
     }
 
+    // 待办详情：看一眼就走的东西用底部面板，不跳页
+    openedTodo?.let { todo ->
+        TodoDetailSheet(todo = todo, onComplete = { completeTodo(todo) }, onNavigate = onNavigate, onDismiss = { openedTodo = null })
+    }
+
     // 两边都没内容才是真的空——只要「接下来」有东西，就不该用一整页空状态盖住它。
-    if (entries.isEmpty() && upcoming.isEmpty() && showPlan) {
+    if (entries.isEmpty() && upcoming.isEmpty() && untimedTodos.isEmpty() && showPlan) {
         // 有屁岱卡时整页可滚：卡片展开后（时间线 + 地图）比一屏高
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
         com.xjtu.toolbox.ui.glass.ReportScrollPosition(listState)
@@ -212,7 +262,7 @@ fun TodayTimeline(
         }
         return
     }
-    if (entries.isEmpty() && upcoming.isEmpty()) {
+    if (entries.isEmpty() && upcoming.isEmpty() && untimedTodos.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(top = topPadding, bottom = bottomPadding), Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
@@ -244,42 +294,87 @@ fun TodayTimeline(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (showPlan) item(key = "day_plan") { DayPlanCard(planSnapshot, today, onAdd = onAddPlan) }
-        // 全天日程单独一组放在最上面，不占时间轴上的某个钟点
-        val allDayEntries = entries.filter { it.allDay }
-        val timedEntries = entries.filterNot { it.allDay }
-        if (allDayEntries.isNotEmpty()) {
-            item(key = "all_day_label") { Box(Modifier.enterOnce(0)) { SectionLabel("全天") } }
-            itemsIndexed(allDayEntries) { i, e -> Box(Modifier.enterOnce(1 + i)) { AllDayRow(e) } }
+        // 今天内要做、没有具体时刻的待办放最上面，圆圈直接勾掉
+        if (untimedTodos.isNotEmpty()) {
+            item(key = "todo_label") { Box(Modifier.enterOnce(0)) { SectionLabel("今天要做") } }
+            itemsIndexed(untimedTodos, key = { _, t -> "todo_${t.id}" }) { i, t ->
+                Box(Modifier.animateItem().enterOnce(1 + i)) {
+                    TodoRow(t, onCheck = { completeTodo(t) }, onClick = { openedTodo = t })
+                }
+            }
         }
-        val timedBase = if (allDayEntries.isEmpty()) 0 else allDayEntries.size + 1
-        if (entries.isEmpty()) {
+        val todoBase = if (untimedTodos.isEmpty()) 0 else untimedTodos.size + 1
+        // 全天日程单独一组放在最上面，不占时间轴上的某个钟点
+        if (allDayEntries.isNotEmpty()) {
+            item(key = "all_day_label") { Box(Modifier.enterOnce(todoBase)) { SectionLabel("全天") } }
+            itemsIndexed(allDayEntries, key = { index, _ -> allDayKeys[index] }) { i, e ->
+                Box(Modifier.enterOnce(todoBase + 1 + i)) { AllDayRow(e) }
+            }
+        }
+        val timedBase = todoBase + if (allDayEntries.isEmpty()) 0 else allDayEntries.size + 1
+        if (entries.isEmpty() && untimedTodos.isEmpty()) {
             // 今天没课也没考试没作业，但「接下来」有内容——给个小卡片交代一下，
             // 别让页面看着像没加载出来。
-            item { Box(Modifier.enterOnce(0)) { NoCourseTodayCard() } }
+            item(key = "no_courses_today") { Box(Modifier.enterOnce(0)) { NoCourseTodayCard() } }
         } else {
-            itemsIndexed(timedEntries) { i, e ->
+            itemsIndexed(timedEntries, key = { index, _ -> timedKeys[index] }) { i, e ->
                 // 已经过去的条目压暗。今天这一级的价值就是"接下来干什么"，
                 // 上午的课到了下午还跟没上过一样醒目，等于每次都要自己再筛一遍。
                 val past = e.endMinute in 1 until nowMinute
                 val progress = if (e.endMinute > e.startMinute && nowMinute in e.startMinute until e.endMinute)
                     (nowMinute - e.startMinute).toFloat() / (e.endMinute - e.startMinute) else null
                 Box(Modifier.enterOnce(timedBase + i)) {
-                    TimelineRow(e, past, courseColors, onCourseClick, progress, onNavigate)
+                    TimelineRow(
+                        e, past, courseColors, onCourseClick, progress, onNavigate,
+                        onTodoClick = { openedTodo = it },
+                        onTodoCheck = completeTodo,
+                    )
                 }
             }
         }
         if (upcoming.isNotEmpty()) {
             val base = (timedBase + timedEntries.size).coerceAtLeast(1)
-            item { Box(Modifier.enterOnce(base)) { SectionLabel("接下来") } }
-            itemsIndexed(upcoming) { i, item -> Box(Modifier.enterOnce(base + 1 + i)) { UpcomingRow(item, onNavigate) } }
+            item(key = "upcoming_label") { Box(Modifier.enterOnce(base)) { SectionLabel("接下来") } }
+            itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { i, item ->
+                Box(Modifier.enterOnce(base + 1 + i)) { UpcomingRow(item, onNavigate) }
+            }
         }
-        dueHomeworkGap?.let { gap -> item { GapNote(gap) } }
+        dueHomeworkGap?.let { gap -> item(key = "homework_gap") { GapNote(gap) } }
     }
 }
 
-private enum class EntryKind { COURSE, EXAM, HOMEWORK, CALENDAR }
+private enum class EntryKind { COURSE, EXAM, HOMEWORK, CALENDAR, TODO }
+
+/** 自建待办在今日里的颜色：与收纳里「我的待办」的默认绿一致。 */
+private val TodoAccent = Color(0xFF34A853)
+
+/**
+ * 去掉标题开头的日期前缀，如 `2026-11-26-1400 小组汇报`、`2026.11.26 作业`、`2026年11月26日 讲座`：
+ * 日期已经单独显示，标题里再来一遍只是噪音（#545）。去掉后什么都不剩就保留原样。
+ */
+internal fun stripDatePrefix(title: String): String {
+    val stripped = DATE_PREFIX.replaceFirst(title, "")
+    return stripped.ifBlank { title }
+}
+
+private val DATE_PREFIX = Regex("""^\s*\d{4}\s*[-./年]\s*\d{1,2}\s*[-./月]\s*\d{1,2}\s*日?(?:\s*[-_ T]?\s*\d{1,2}[:：]?\d{2})?[\s\-_:：·|｜,，、]*""")
+
+/** 截止落在 [today] 的未办待办；全天或 23:59（「今天」快捷项）的算没有具体时刻。 */
+private fun todayTodosOf(todos: List<SelfTodo>, today: LocalDate): Pair<List<SelfTodo>, List<Pair<SelfTodo, Int>>> {
+    val untimed = mutableListOf<SelfTodo>()
+    val timed = mutableListOf<Pair<SelfTodo, Int>>()
+    todos.forEach { t ->
+        val ms = SelfTodoRules.dueMillis(t).takeIf { it > 0 } ?: return@forEach
+        val local = Instant.fromEpochMilliseconds(ms).toLocalDateTime(CampusTimeZone)
+        if (local.date != today) return@forEach
+        val minute = local.hour * 60 + local.minute
+        if (t.isAllDay || minute >= 23 * 60 + 59) untimed += t else timed += t to minute
+    }
+    return untimed to timed
+}
 
 private data class TimelineEntry(
+    val identity: String,
     val startMinute: Int,
     val endMinute: Int,
     val title: String,
@@ -290,6 +385,8 @@ private data class TimelineEntry(
     val route: AppRoute? = null,
     /** 系统日历的全天日程：时刻列写「全天」，不算进「已过去」。 */
     val allDay: Boolean = false,
+    /** 有具体时刻的自建待办：点开看详情，圆圈直接勾掉。 */
+    val todo: SelfTodo? = null,
 )
 
 /** 今日顶上「全天」那一组的一行：系统日历的全天日程（含把今天整个盖住的跨天日程），不画钟点。 */
@@ -365,12 +462,15 @@ private fun TimelineRow(
     /** 正在进行时是已过去的比例（0~1），否则 null。 */
     progress: Float? = null,
     onNavigate: (AppRoute) -> Unit,
+    onTodoClick: (SelfTodo) -> Unit = {},
+    onTodoCheck: (SelfTodo) -> Unit = {},
 ) {
     val accent = when (e.kind) {
         EntryKind.EXAM -> MiuixTheme.colorScheme.error
         EntryKind.HOMEWORK -> MiuixTheme.colorScheme.primary
         EntryKind.COURSE -> courseColors.colorOf(e.title)
         EntryKind.CALENDAR -> SystemCalendarAccent
+        EntryKind.TODO -> TodoAccent
     }
     val alpha = if (past) 0.45f else 1f
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -408,7 +508,13 @@ private fun TimelineRow(
             modifier = Modifier.weight(1f),
             cornerRadius = 12.dp,
             colors = CardDefaults.defaultColors(color = accent.copy(alpha = 0.12f * alpha)),
-            onClick = { if (e.course != null) onCourseClick(e.course) else e.route?.let(onNavigate) },
+            onClick = {
+                when {
+                    e.course != null -> onCourseClick(e.course)
+                    e.todo != null -> onTodoClick(e.todo)
+                    else -> e.route?.let(onNavigate)
+                }
+            },
         ) {
             // 正在上的课：卡底从左到右铺一层更深的颜色表示已上的部分，进场时长出来
             val grown = com.xjtu.toolbox.ui.components.rememberRollingValue((progress ?: 0f).toDouble(), 700)
@@ -423,10 +529,15 @@ private fun TimelineRow(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    e.todo?.let { todo ->
+                        TodoCheck(accent, e.title, onCheck = { onTodoCheck(todo) })
+                        Spacer(Modifier.width(8.dp))
+                    }
                     val badge = when (e.kind) {
                         EntryKind.EXAM -> "考试"
                         EntryKind.HOMEWORK -> "作业"
                         EntryKind.CALENDAR -> "日历"
+                        EntryKind.TODO -> "待办"
                         EntryKind.COURSE -> null
                     }
                     if (badge != null) {
@@ -465,6 +576,90 @@ private fun TimelineRow(
                     )
                 }
             }
+        }
+    }
+}
+
+/** 待办前面的空心圆：点一下就勾掉（勾完这条会从今日里消失，收纳里进「已完成」）。 */
+@Composable
+private fun TodoCheck(accent: Color, title: String, onCheck: () -> Unit) {
+    Box(
+        Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .border(1.6.dp, accent, CircleShape)
+            .clickable(role = Role.Button, onClickLabel = "完成", onClick = onCheck)
+            .semantics { contentDescription = "完成待办：$title" },
+    )
+}
+
+/** 今日顶上「今天要做」的一行：没有具体时刻的待办。 */
+@Composable
+private fun TodoRow(todo: SelfTodo, onCheck: () -> Unit, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 12.dp,
+        colors = CardDefaults.defaultColors(color = TodoAccent.copy(alpha = 0.12f)),
+        onClick = onClick,
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            TodoCheck(TodoAccent, stripDatePrefix(todo.title), onCheck)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stripDatePrefix(todo.title),
+                    style = MiuixTheme.textStyles.body1,
+                    fontWeight = FontWeight.Bold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = todo.course ?: todo.content.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("http") }
+                if (!sub.isNullOrBlank()) {
+                    Text(sub, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** 待办详情底部面板：备注全文、原文链接，和「标记完成」。 */
+@Composable
+private fun TodoDetailSheet(todo: SelfTodo, onComplete: () -> Unit, onNavigate: (AppRoute) -> Unit, onDismiss: () -> Unit) {
+    val link = remember(todo.content) { Regex("""https?://\S+""").find(todo.content)?.value }
+    val note = remember(todo.content, link) { link?.let { todo.content.replace(it, "") }?.trim() ?: todo.content.trim() }
+    top.yukonga.miuix.kmp.overlay.OverlayBottomSheet(
+        show = true,
+        title = stripDatePrefix(todo.title),
+        onDismissRequest = onDismiss,
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+            val meta = listOfNotNull(todo.course, SelfTodoRules.dueText(todo)?.let { "$it 截止" }).joinToString(" · ")
+            if (meta.isNotEmpty()) {
+                Text(meta, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Spacer(Modifier.height(8.dp))
+            }
+            if (note.isNotEmpty()) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(note, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurface)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (link != null) {
+                com.xjtu.toolbox.ui.components.TextLink(
+                    text = "查看原文",
+                    chevron = true,
+                    onClick = { onDismiss(); onNavigate(AppRoute.Browser(link)) },
+                    modifier = Modifier.offset(x = (-10).dp),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            top.yukonga.miuix.kmp.basic.TextButton(
+                text = "标记完成",
+                onClick = onComplete,
+                modifier = Modifier.fillMaxWidth(),
+                colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
+            )
         }
     }
 }
@@ -530,7 +725,7 @@ fun buildUpcoming(
             if (deadline.toLocalDateTime(zone).date == today) return@mapNotNull null
             UpcomingItem(
                 kind = UpcomingKind.HOMEWORK,
-                title = "[${hw.courseName}] ${hw.title}",
+                title = "[${hw.courseName}] ${stripDatePrefix(hw.title)}",
                 subtitle = "还${remaining(nowInstant, deadline)}",
                 at = deadline,
                 route = AppRoute.Lms(hw.courseId, hw.activityId),
@@ -551,7 +746,7 @@ fun buildUpcoming(
             val whenText = "周$dow $time" + (slice.spanLabel()?.let { " · $it" } ?: "")
             UpcomingItem(
                 kind = UpcomingKind.CALENDAR,
-                title = e.title,
+                title = stripDatePrefix(e.title),
                 subtitle = listOfNotNull(whenText, e.location.takeIf { it.isNotBlank() }).joinToString(" · "),
                 at = if (slice.allDay) dayStart else dayStart + slice.startMinute.minutes,
                 allDay = slice.allDay,
@@ -766,16 +961,16 @@ fun SemesterCourseList(
             // 全考完时不再报「还有 N 场」——那句话在这个场景下没有意义，
             // 直接就是那一行折叠的「已结束 N 场」。
             if (examData.active.isNotEmpty()) {
-                item { SectionLabel("考试安排 · 还有 ${examData.active.size} 场") }
+                item(key = "semester_exam_label") { SectionLabel("考试安排 · 还有 ${examData.active.size} 场") }
             }
             examListItems(examData, examsEndedExpanded, { examsEndedExpanded = !examsEndedExpanded })
         }
         // 只有一段时不写分组标题
         val labelled = examData.total > 0 || activeSchedules.isNotEmpty() || ended.isNotEmpty()
-        if (labelled && activeCourses.isNotEmpty()) item { SectionLabel("本学期课程 · ${activeCourses.size} 门") }
-        items(activeCourses) { row -> SemesterRowCard(row, textbooks, onCourseClick) }
-        if (activeSchedules.isNotEmpty()) item { SectionLabel("日程 · ${activeSchedules.size} 项") }
-        items(activeSchedules) { row -> SemesterRowCard(row, textbooks, onCourseClick) }
+        if (labelled && activeCourses.isNotEmpty()) item(key = "semester_courses_label") { SectionLabel("本学期课程 · ${activeCourses.size} 门") }
+        items(activeCourses, key = { it.listKey }) { row -> SemesterRowCard(row, textbooks, onCourseClick) }
+        if (activeSchedules.isNotEmpty()) item(key = "semester_schedules_label") { SectionLabel("日程 · ${activeSchedules.size} 项") }
+        items(activeSchedules, key = { it.listKey }) { row -> SemesterRowCard(row, textbooks, onCourseClick) }
         if (ended.isNotEmpty()) item(key = "semester_ended_group") {
             Card(
                 modifier = Modifier.fillMaxWidth().animateContentSize(),
@@ -877,6 +1072,8 @@ private data class SemesterRow(
     /** (星期, (起始节, 结束节))，已按星期、节次排序。 */
     val slots: List<Pair<Int, Pair<Int, Int>>>,
 ) {
+    val listKey: String get() = "semester:${course.courseCode.ifBlank { course.courseName }}"
+
     /** 不是课而是日程：自建的，或教务排的活动（没有课程号，或没有老师且只排一两周，如舍长大会）。 */
     val isSchedule: Boolean
         get() = course.isUserCreated || course.courseCode.isBlank() || (course.teacher.isBlank() && weeks.size <= 2)
@@ -901,12 +1098,6 @@ private fun SectionLabel(text: String) {
 private fun LocalTime.toMinuteOfDay() = hour * 60 + minute
 
 internal fun formatMinute(m: Int) = "${formatTwoDigits(m / 60)}:${formatTwoDigits(m % 60)}"
-
-/** 考试时间是 "14:30-16:30" / "14:30~16:30" 这类文本，取开头的时刻。 */
-private fun parseExamStart(raw: String): Int? =
-    Regex("""(\d{1,2})[:：](\d{2})""").find(raw)?.let { m ->
-        m.groupValues[1].toInt() * 60 + m.groupValues[2].toInt()
-    }
 
 /** 宽屏「今日」栏右边要默认展开的那节课：正在上的，或者今天接下来最近的一节。 */
 internal data class FocusCourse(val course: CourseItem, val ongoing: Boolean)

@@ -1,94 +1,76 @@
 package com.xjtu.toolbox.desktop
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.ui.unit.dp
+import com.xjtu.toolbox.auth.AccountType
+import com.xjtu.toolbox.home.BottomBarRules
+import com.xjtu.toolbox.home.BottomBarTabs
+import com.xjtu.toolbox.home.HomeIcons
 import com.xjtu.toolbox.nav.AppRoute
+import com.xjtu.toolbox.nav.appRouteOf
 import com.xjtu.toolbox.settings.SettingsStore
 import com.xjtu.toolbox.shell.ShellTab
 import com.xjtu.toolbox.shell.ShellTabs
 import com.xjtu.toolbox.shell.ShellTarget
 
-/** 桌面这一端接共享壳的那一层 —— 只有三样东西：tab 集合、当前页的两种写法、两者之间的换算。 */
-internal fun desktopTabs(): ShellTabs = DESKTOP_SHELL_TABS
+private val profileTarget = ShellTarget.Custom("profile")
 
-/** 见 [desktopTabs]。 */
-internal val DESKTOP_SHELL_TABS: ShellTabs = ShellTabs(
-    listOf(
-        // 首页（`AppRoute.Main`）：与 `:app` 的第一格同位。屏是 `:core` 的 `HomeScreen`，
-        // 这一端只提供宿主面（课表缓存 / 节假日 / 真能打开的路由表 / 公告 / 消息那两格）。
-        ShellTab(
-            id = AppRoute.Main.id,
-            label = "首页",
-            icon = Icons.Filled.Home,
-            target = ShellTarget.App(AppRoute.Main),
-        ),
-        ShellTab(
-            id = AppRoute.SchoolCalendar.id,
-            label = "校历",
-            icon = Icons.Filled.EventNote,
-            target = ShellTarget.App(AppRoute.SchoolCalendar),
-        ),
-        ShellTab(
-            id = AppRoute.Library.id,
-            label = "图书馆",
-            icon = Icons.Filled.CalendarMonth,
-            target = ShellTarget.App(AppRoute.Library),
-        ),
-        ShellTab(
-            id = AppRoute.YellowPage.id,
-            label = "黄页",
-            icon = Icons.Filled.Phone,
-            target = ShellTarget.App(AppRoute.YellowPage),
-        ),
-        ShellTab(
-            id = AppRoute.Games.id,
-            label = "游戏",
-            icon = Icons.Filled.SportsEsports,
-            target = ShellTarget.App(AppRoute.Games),
-        ),
-    ),
+/**
+ * 底栏的约束：能放的功能 = 这一端打得开的路由；
+ * 没有悬浮球，小岱固定占一格。
+ */
+internal val DESKTOP_BAR_RULES = BottomBarRules(
+    openableRouteIds = DESKTOP_OPENABLE_ROUTE_IDS,
+    agentTab = true,
 )
 
-/** 这一端「当前在哪一页」：都是共享路由表里的一屏（[ShellTarget] 的子集）。 */
+/** 按设置里存的底栏（[bottomBar]，null = 没改过）排出这一端的格子。 */
+internal fun desktopTabs(
+    bottomBar: String? = null,
+    accountType: AccountType = AccountType.UNDERGRADUATE,
+): ShellTabs = ShellTabs(
+    BottomBarTabs.barIds(bottomBar, accountType, DESKTOP_BAR_RULES).mapNotNull(::shellTabOf),
+)
+
+/** 格子 id → 这一格；认不得（路由已不存在）返回 null。 */
+private fun shellTabOf(id: String): ShellTab? = when (id) {
+    SettingsStore.TAB_HOME -> ShellTab(id, "首页", Icons.Filled.Home, ShellTarget.App(AppRoute.Main), iconSize = 24.dp)
+    SettingsStore.TAB_COURSES -> ShellTab(id, "日程", Icons.Filled.CalendarMonth, ShellTarget.App(AppRoute.Schedule), iconSize = 23.dp)
+    SettingsStore.TAB_PIDAI -> ShellTab(id, "小岱", Icons.Filled.SmartToy, ShellTarget.App(AppRoute.Agent), iconSize = 27.dp)
+    SettingsStore.TAB_TOOLS -> ShellTab(id, "学辅", Icons.AutoMirrored.Filled.MenuBook, ShellTarget.App(AppRoute.Zyxf), iconSize = 22.dp)
+    SettingsStore.TAB_PROFILE -> ShellTab(id, "我的", Icons.Filled.Person, profileTarget, iconSize = 27.dp)
+    else -> appRouteOf(id)?.let { route ->
+        ShellTab(id, BottomBarTabs.label(route), HomeIcons.of(route), ShellTarget.App(route), iconSize = 24.dp)
+    }
+}
+
 internal sealed interface DesktopTarget {
     data class App(val route: AppRoute) : DesktopTarget
+    data object Profile : DesktopTarget
 }
 
-/** 这一端 → 壳。 */
 internal fun DesktopTarget.toShell(): ShellTarget = when (this) {
     is DesktopTarget.App -> ShellTarget.App(route)
+    DesktopTarget.Profile -> profileTarget
 }
 
-/** 壳 → 这一端；null = 这一端没有的那一档（「全部页面」与端自己的页，首页服务宫格就是本端的功能目录）。 */
 internal fun ShellTarget.toDesktop(): DesktopTarget? = when (this) {
     is ShellTarget.App -> DesktopTarget.App(route)
-    ShellTarget.AllPages, is ShellTarget.Custom -> null
+    profileTarget -> DesktopTarget.Profile
+    else -> null
 }
 
 /**
- * 规范化默认启动落点 → 这一端开场那一页（三张映射表之一：另两张是 `:app` 的 `bottomTabOf()`
- * 与 `:web` 的 `webStartTarget()`）。
- *
- * 桌面五格（首页 / 校历 / 图书馆 / 黄页 / 游戏）与 `:app` 五格不同构，所以这张表不是一一对应，
- * 而是「差最近的那一页」—— 并如实写明差在哪里：
- *
- * - `home` → [AppRoute.Main]（就是第一格，一一对应）；
- * - `schedule` → [AppRoute.Schedule]（课表是一页，但**底栏里没有这一格** ⇒ 一格都不高亮，
- *   这是共享壳里就允许的状态，见 `ShellNavState.selected` 的 KDoc）；
- * - `agent` → [AppRoute.Agent]（同上：屁岱有页无格）；
- * - `services` → [AppRoute.Main]（桌面没有「学辅」目录，首页服务宫格列的就是本端真能打开的功能）；
- * - `profile` → [AppRoute.Settings]（桌面没有「我的」那格；与账号/外观相关的只有设置页）。
- *
- * 认不出（老文件、手工改过的值）退日程：与 `SettingsStore.TAB_KEY_DEFAULT` 同一档。
+ * 设置里的「默认启动 Tab」→ 开场那一页。存的可以是格子 id、规范化值或某个功能的路由 id；
+ * 不在当前底栏上（被换掉了）回首页，认不出的值回日程。
  */
-internal fun desktopStartTarget(defaultTab: String): DesktopTarget =
-    when (SettingsStore.normalizeDefaultTab(defaultTab)) {
-        SettingsStore.TAB_KEY_HOME, SettingsStore.TAB_KEY_SERVICES -> DesktopTarget.App(AppRoute.Main)
-        SettingsStore.TAB_KEY_AGENT -> DesktopTarget.App(AppRoute.Agent)
-        SettingsStore.TAB_KEY_PROFILE -> DesktopTarget.App(AppRoute.Settings)
-        else -> DesktopTarget.App(AppRoute.Schedule)
-    }
+internal fun desktopStartTarget(defaultTab: String, tabs: ShellTabs = desktopTabs()): DesktopTarget {
+    val raw = if (defaultTab in tabs.ids) defaultTab else SettingsStore.normalizeDefaultTab(defaultTab)
+    val id = BottomBarTabs.defaultTab(raw, tabs.ids)
+    return tabs.byId(id)?.target?.toDesktop() ?: DesktopTarget.App(AppRoute.Main)
+}

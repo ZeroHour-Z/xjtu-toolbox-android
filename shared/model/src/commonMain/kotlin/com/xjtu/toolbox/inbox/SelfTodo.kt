@@ -1,5 +1,7 @@
 package com.xjtu.toolbox.inbox
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.xjtu.toolbox.account.AccountContext
 import com.xjtu.toolbox.platform.keyValueStore
 import com.xjtu.toolbox.platform.synchronizedBlock
@@ -51,7 +53,7 @@ import kotlin.time.Instant
  * 暂时没做的（留好了字段，没写逻辑）：重复规则展开、子任务界面、滴答同步。
  * 截止提醒由 [SelfTodoRules.reminderAt] 推算（截止前 48 小时，撞上 0–7 点顺延到 7 点），
  * 宿主经 [SelfTodoHooks] 接排期（Android 是 WorkManager 的一条待办一个任务）；屁岱的
- * `add_todo` / `get_todos` / `complete_todo` 走 [SelfTodoStore]（工具本体在 `:feature:notice`
+ * `todo` 工具走 [SelfTodoStore]（工具本体在 `:feature:notice`
  * 的 `SelfTodoAgentTools`）。
  */
 @Serializable
@@ -348,6 +350,10 @@ object SelfTodoHooks {
 object SelfTodoStore {
     private val lock = Any()
 
+    /** 每次改动 +1：界面拿它当「待办变了、该重读」的信号（如日程·今日）。 */
+    var revision by com.xjtu.toolbox.util.singletonState { androidx.compose.runtime.mutableIntStateOf(0) }
+        private set
+
     private fun prefs(account: String?) = keyValueStore("self_todos${AccountContext.suffixFor(account)}")
 
     private fun nowMs() = Clock.System.now().toEpochMilliseconds()
@@ -371,6 +377,7 @@ object SelfTodoStore {
             publish(account, next)
             b to next
         }
+        revision++
         runCatching { SelfTodoHooks.onChanged?.invoke(account, before, after) }
     }
 
@@ -431,15 +438,25 @@ object SelfTodoStore {
     /**
      * 撤销完成或删除：把操作前的那份 [snapshot] 原样放回去，收纳里「已忽略」的记录一并拿掉。
      * 完成留下的「已完成」记录不用管：条目重新报上来时收纳自己会把它拿掉。
+     * [importance] 是撤销删除时 [delete] 交回的重要程度（删除会把它一并清掉）。
      */
-    fun restore(snapshot: SelfTodo, account: String? = AccountContext.activeAccountId) {
-        InboxStore.unignoreTodo(SelfTodoRules.inboxId(snapshot.id), account)
+    fun restore(
+        snapshot: SelfTodo,
+        importance: Int = InboxRules.IMPORTANCE_NONE,
+        account: String? = AccountContext.activeAccountId,
+    ) {
+        val inboxId = SelfTodoRules.inboxId(snapshot.id)
+        InboxStore.unignoreTodo(inboxId, account)
+        if (importance != InboxRules.IMPORTANCE_NONE) InboxStore.setImportance(inboxId, importance, account)
         update(account) { list -> list.filter { it.id != snapshot.id } + snapshot }
     }
 
-    /** 删除：先按「忽略」记进收纳的已完成区（标已忽略），再从存储里去掉，免得显示成「已完成」。 */
-    fun delete(id: String, account: String? = AccountContext.activeAccountId) {
-        InboxStore.ignoreTodo(SelfTodoRules.inboxId(id))
+    /** 删除：从收纳与自建待办存储里彻底移除，不进「已完成」。返回删除前的重要程度，撤销时交给 [restore]。 */
+    fun delete(id: String, account: String? = AccountContext.activeAccountId): Int {
+        val inboxId = SelfTodoRules.inboxId(id)
+        val importance = InboxRules.importanceOf(InboxStore.load(account), inboxId)
+        InboxStore.dropTodo(inboxId, account)
         update(account) { list -> list.filter { it.id != id } }
+        return importance
     }
 }

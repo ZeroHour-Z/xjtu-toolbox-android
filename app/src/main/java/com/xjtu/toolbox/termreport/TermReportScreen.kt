@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -100,6 +99,7 @@ private data class Viewing(
 @Composable
 fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onNavigate: (AppRoute) -> Unit) {
     val context = LocalContext.current
+    val env = remember(context) { AndroidTermReportEnv(context) }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     // 把原生状态栏 + 顶栏按钮高度折算成 CSS 像素传给 HTML，避免顶部内容被原生控件遮挡
@@ -109,7 +109,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
     val htmlBottomInset = (navBarDp + 52f).toInt().coerceAtLeast(52)
 
     var status by remember { mutableStateOf<TermStatus?>(null) }
-    var saved by remember { mutableStateOf(TermReportStore.codes(context)) }
+    var saved by remember { mutableStateOf(TermReportStore.codes(env)) }
     var metas by remember { mutableStateOf<Map<String, TermReportMeta>>(emptyMap()) }
     var viewing by remember { mutableStateOf<Viewing?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -118,9 +118,9 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
     var refreshOnReturn by remember { mutableStateOf(false) }
 
     fun reloadSaved() {
-        val codes = TermReportStore.codes(context)
+        val codes = TermReportStore.codes(env)
         saved = codes
-        metas = codes.mapNotNull { c -> TermReportStore.meta(context, c)?.let { c to it } }.toMap()
+        metas = codes.mapNotNull { c -> TermReportStore.meta(env, c)?.let { c to it } }.toMap()
     }
 
     LaunchedEffect(Unit) {
@@ -150,7 +150,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                     showBriefMessage("没找到这个学期，暂时无法刷新")
                     return@launch
                 }
-                val filler = TermDataFill(context, term)
+                val filler = TermDataFill(env, term)
                 val plan = filler.plan()
                 if (plan.isNotEmpty()) {
                     var steps = plan
@@ -171,7 +171,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                     fillSteps = null
                 }
                 runCatching {
-                    val r = loadTermReport(context, term)
+                    val r = loadTermReport(env, term)
                     val html = r.toHtml(topInsetPx = htmlTopInset, bottomInsetPx = htmlBottomInset)
                     val snapshot = r.agentSnapshot()
                     val meta = TermReportMeta(
@@ -183,7 +183,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                         }.joinToString(" · "),
                         updatedAt = System.currentTimeMillis(),
                     )
-                    if (archive) withContext(Dispatchers.IO) { TermReportStore.save(context, term.code, html, snapshot, meta) }
+                    if (archive) withContext(Dispatchers.IO) { TermReportStore.save(env,term.code, html, snapshot, meta) }
                     // 学校那边就没有的那几块，不再提示「去加载」
                     val unavailable = unavailableBlocks(AccountContext.activeAccountId, term.code)
                     Viewing(html, snapshot, term, term.code, r.missing.filterNot { MISSING_LABEL_KEYS[it.first] in unavailable }, archive)
@@ -193,8 +193,8 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                 }.onFailure { e ->
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     // 重算失败就退回存档，别让用户什么都看不到
-                    val html = if (archive) TermReportStore.load(context, term.code) else null
-                    if (html != null) viewing = Viewing(html, TermReportStore.agentSnapshot(context, term.code), term, term.code)
+                    val html = if (archive) TermReportStore.load(env,term.code) else null
+                    if (html != null) viewing = Viewing(html, TermReportStore.agentSnapshot(env,term.code), term, term.code)
                     else error = FriendlyError.of(e, "生成学期总结")
                 }
             } finally {
@@ -214,11 +214,11 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
     }
 
     fun openArchived(code: String) {
-        val html = TermReportStore.load(context, code) ?: return
+        val html = TermReportStore.load(env,code) ?: return
         val matchedTerm = status?.allEnded?.firstOrNull { it.code == code }
         viewing = Viewing(
             html = html,
-            agentSnapshot = TermReportStore.agentSnapshot(context, code),
+            agentSnapshot = TermReportStore.agentSnapshot(env,code),
             term = matchedTerm,
             termCode = code,
             archive = true,
@@ -235,7 +235,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                     val code = v.termCode
                     when {
                         t != null -> show(t, v.archive)
-                        code != null -> show(v.archive) { resolveTerm(code) }
+                        code != null -> show(v.archive) { resolveTerm(env, code) }
                     }
                 }
             }
@@ -246,6 +246,21 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
 
     BackHandler(enabled = viewing != null || fillSteps != null) {
         if (fillSteps != null) cancelShow() else viewing = null
+    }
+    var viewerMissingBarVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(viewing?.html) { if (viewing == null) viewerMissingBarVisible = false }
+    com.xjtu.toolbox.ui.components.ReportToPidai(
+        "学期总结",
+        hint = "要我帮你点评一下这学期的总结吗？",
+        orbBottomClearance = { if (viewing != null && viewerMissingBarVisible) 108.dp else 0.dp },
+    ) {
+        viewing?.let { return@ReportToPidai it.agentSnapshot ?: "正在查看学期总结报告。" }
+        val s = status ?: return@ReportToPidai null
+        com.xjtu.toolbox.ui.components.pidaiSnapshot {
+            s.ended?.let { note("可回顾已结束学期：${it.name}") }
+            s.current?.let { (t, w) -> note("进行中学期：${t.name}第 $w/${t.weeks} 周") }
+            if (saved.isNotEmpty()) section("已存档的往期总结", saved, max = 12) { termLabel(it) }
+        }
     }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF171B42), Color(0xFF221A4C), Color(0xFF120F28))))) {
         val v = viewing
@@ -258,10 +273,10 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                     val code = v.termCode
                     when {
                         t != null -> show(t, v.archive)
-                        code != null -> show(v.archive) { resolveTerm(code) }
+                        code != null -> show(v.archive) { resolveTerm(env, code) }
                     }
                 },
-                onAskAgent = onAskAgent,
+                onMissingBarVisibleChange = { viewerMissingBarVisible = it },
                 onLoad = { route -> refreshOnReturn = true; onNavigate(route) },
             )
         } else {
@@ -370,7 +385,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                             viewing = Viewing(demo.toHtml(htmlTopInset, htmlBottomInset), demo.agentSnapshot(), null, null, archive = false)
                         }
                         Pill(if (busy) "正在整理…" else "$DEBUG_TERM 真实数据（调试）", filled = false) {
-                            show(archive = false) { resolveTerm(DEBUG_TERM) }
+                            show(archive = false) { resolveTerm(env, DEBUG_TERM) }
                         }
                     }
                 }
@@ -397,7 +412,7 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
                                 .clickable {
                                     if (isSaved) openArchived(code)
                                     else if (known != null) show(known, archive = true)
-                                    else show(archive = true) { resolveTerm(code) }
+                                    else show(archive = true) { resolveTerm(env, code) }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -493,14 +508,14 @@ private fun FillOverlay(steps: List<FillStep>, skipping: Boolean, onSkip: () -> 
     }
 }
 
-/** 存下来的 HTML 用 WebView 原样展示；右上角收进单个胶囊操作条（刷新/音乐/分享/小岱点评），缺数据时底部给去加载的入口。 */
+/** 存下来的 HTML 用 WebView 原样展示；右上角收进单个胶囊操作条，小岱问答统一交给悬浮球；缺数据时底部给去加载的入口。 */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ReportViewer(
     v: Viewing,
     busy: Boolean,
     onRefresh: () -> Unit,
-    onAskAgent: (AgentForward) -> Unit,
+    onMissingBarVisibleChange: (Boolean) -> Unit,
     onLoad: (AppRoute) -> Unit,
 ) {
     val context = LocalContext.current
@@ -524,6 +539,7 @@ private fun ReportViewer(
     var hintClosed by remember(v.html) { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     val missingVisible = v.missing.isNotEmpty() && !hintClosed
+    LaunchedEffect(missingVisible) { onMissingBarVisibleChange(missingVisible) }
     // 提示条放在报告下面而不是盖在上面：WebView 让出高度，页面按剩下的空间排，不会被挡住
     Column(Modifier.fillMaxSize().background(Color(0xFF101426))) {
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -605,11 +621,6 @@ private fun ReportViewer(
                                 sharing = false
                             }
                         }
-                    }
-                }
-                v.agentSnapshot?.let { snapshot ->
-                    ToolbarIconButton(Icons.Default.SmartToy, "让小岱聊聊这学期") {
-                        onAskAgent(AgentForward(text = "帮我回顾一下这学期", snapshot = snapshot, label = "学期总结"))
                     }
                 }
             }

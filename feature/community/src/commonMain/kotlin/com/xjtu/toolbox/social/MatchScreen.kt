@@ -144,7 +144,7 @@ fun MatchScreen(
         val read = withContext(host.io) { runCatching { MatchData.read(host, pickedTerm) } }
         read.getOrNull()?.let { local = it }
         loadError = read.exceptionOrNull()?.let {
-            "读本地缓存时出错了，可以先去日程页刷新一次再回来"
+            "本机的课表缓存没读出来"
         }
         loading = false
     }
@@ -286,7 +286,7 @@ fun MatchScreen(
                             item {
                                 SectionCard("还没有可分享的数据") {
                                     Text(
-                                        "先在日程页同步课表；要比较用餐习惯，也请刷新校园卡流水。",
+                                        "匹配只看本机存下的课表和校园卡流水，现在一样都还没有。",
                                         style = MiuixTheme.textStyles.footnote1,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
@@ -622,7 +622,8 @@ private fun ShareSettingsDialog(
     val noDining = "还没读到消费记录，去校园卡页看一眼"
     val noIdentity = "学籍信息还没同步，联网后稍等再来"
 
-    BackHandler(onBack = onDismiss)
+    val pageVisible = com.xjtu.toolbox.ui.components.LocalPageVisible.current
+    BackHandler(enabled = pageVisible.value, onBack = onDismiss)
     OverlayDialog(
         show = true,
         title = "分享哪些",
@@ -651,7 +652,7 @@ private fun ShareSettingsDialog(
                         title = "学期",
                         summary = termLabel,
                         items = local.availableTerms.map {
-                            (local.termNames[it] ?: it) + if (it == local.currentTerm) "（本学期）" else ""
+                            com.xjtu.toolbox.schedule.compactTermName(local.termNames[it] ?: it) + if (it == local.currentTerm) "（本学期）" else ""
                         },
                         selectedIndex = local.availableTerms.indexOf(local.term).coerceAtLeast(0),
                         onSelectedIndexChange = { onTermPicked(local.availableTerms[it]) },
@@ -949,7 +950,8 @@ private fun FriendTimetableAction(hasTimetable: Boolean, onSave: () -> Unit) {
 @Composable
 private fun SaveFriendDialog(initialName: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initialName) }
-    BackHandler(onBack = onDismiss)
+    val pageVisible = com.xjtu.toolbox.ui.components.LocalPageVisible.current
+    BackHandler(enabled = pageVisible.value, onBack = onDismiss)
     OverlayDialog(
         show = true,
         title = "存为好友课表",
@@ -988,6 +990,7 @@ private fun FriendListCard(termNames: Map<String, String>) {
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
         Spacer(Modifier.height(6.dp))
+        var pendingDeleteId by remember { mutableStateOf<String?>(null) }
         friends.forEach { f ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -998,11 +1001,27 @@ private fun FriendListCard(termNames: Map<String, String>) {
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
-                com.xjtu.toolbox.ui.components.TextLink(
-                    text = "删除",
-                    onClick = { FriendTimetables.delete(f.id) },
-                    color = MiuixTheme.colorScheme.error,
-                )
+                if (pendingDeleteId == f.id) {
+                    com.xjtu.toolbox.ui.components.TextLink(
+                        text = "取消",
+                        onClick = { pendingDeleteId = null },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    com.xjtu.toolbox.ui.components.TextLink(
+                        text = "确认删除",
+                        onClick = {
+                            FriendTimetables.delete(f.id)
+                            pendingDeleteId = null
+                        },
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                } else {
+                    com.xjtu.toolbox.ui.components.TextLink(
+                        text = "删除",
+                        onClick = { pendingDeleteId = f.id },
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 plugins {
     alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.library) apply false
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
@@ -27,5 +28,20 @@ allprojects {
                 .using(project(":thirdparty:backdrop"))
                 .because("本地 vendor：为「不采样」档加 sampling 开关，视觉代码与上游 2.0.1 一致")
         }
+    }
+}
+// ── 测试分叉 ────────────────────────────────────────────────────────────────
+// Gradle 默认每个 Test 任务只有一个 fork：CI runner 有 4 核，而 `:server:test`
+// 单个 JVM 串行要 ~215s，其余的核都在空转，PR 门禁一半时间耗在这一条上。
+//
+// 分叉是安全的：fork = 独立 JVM，测试用的进程级夹具（假上游 selector / 信任库、
+// `dataRootOverride`、临时目录）随 fork 各自一份；假上游监听的是
+// `InetSocketAddress("127.0.0.1", 0)` 随机端口，临时目录也走 createTempDirectory。
+//
+// 数量由 -PtestForks 控制（CI：app job 传 2、jvm job 传 3），本地不传按 2。
+subprojects {
+    val forks = providers.gradleProperty("testForks").orNull?.toIntOrNull() ?: 2
+    tasks.withType<Test>().configureEach {
+        maxParallelForks = forks.coerceAtLeast(1)
     }
 }

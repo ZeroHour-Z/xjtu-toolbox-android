@@ -47,6 +47,8 @@ fun AgentScreen(
     session: AgentChatSession? = null,
     /** 系统相册挑图的适配器（`:app` 用 `rememberLauncherForActivityResult` 实现，见那个模块的 `rememberAndroidAgentImagePicker`）。 */
     imagePicker: AgentImagePicker = AgentImagePicker.None,
+    /** 语音输入（`:app` 的 `rememberAndroidAgentVoiceInput`）；null = 不画麦克风。 */
+    voiceInput: AgentVoiceInput? = null,
     contentModifier: Modifier = Modifier,
     onNavigate: (AppRoute) -> Unit = {},
     /** tab 模式下需要额外空出的底部高度（悬浮胶囊底栏不占宿主 contentPadding，见调用处）。 */
@@ -122,24 +124,41 @@ fun AgentScreen(
     // （在副作用里等，不在组合里读：读了整页每次切底栏都要重组）
     val pageVisible = com.xjtu.toolbox.ui.components.LocalPageVisible.current
     LaunchedEffect(config.isConfigured, AgentPendingPrompt.generation) {
-        if (!config.isConfigured) return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow { pageVisible.value }.first { it }
         val pending = AgentPendingPrompt.consume() ?: return@LaunchedEffect
         showConfig = false
-        vm.newSession()
-        if (pending.draftOnly) {
-            // 只填进输入框等用户自己发；带进来的页面内容挂成输入框上方的标签，发送时一起带上
+        val page = pending.label.takeIf { pending.fromPage }
+        val context = pending.snapshot?.let {
+            AgentDraftContext(pending.label ?: "页面内容", it, pending.fromPage, if (pending.attachOnly) pending.images else emptyList())
+        }
+        if (page != null) {
+            // 小岱球带进来的页面：这页 1 小时内聊过就接着那段（提示词缓存还热），否则开新的；当前是空对话就不另开
+            val reuse = AgentPageSessions.recent(page, vm.sessions, kotlin.time.Clock.System.now().toEpochMilliseconds())
+            when {
+                reuse != null -> if (vm.currentSessionId != reuse) vm.switchSession(reuse)
+                vm.messages.isNotEmpty() -> vm.newSession()
+            }
+        }
+        if (pending.attachOnly) {
+            // 点小岱球：只把这一页挂到输入框上方（截图进待发图片），用户发下一句时一起带上
+            vm.draftContext = context
+            return@LaunchedEffect
+        }
+        if (page == null) vm.newSession()
+        if (pending.draftOnly || !config.isConfigured) {
+            // 只填进输入框等用户自己发；未配置密钥时也先把内容与上下文放好，点发送再去配密钥
             vm.draft = pending.text
-            vm.draftContext = pending.snapshot?.let { AgentDraftContext(pending.label ?: "页面内容", it) }
+            vm.draftContext = context
             return@LaunchedEffect
         }
         vm.sendMessage(
             pending.text,
             config,
-            llmAnnex = pending.snapshot?.let(AgentAnnex::snapshot),
+            llmAnnex = context?.let(AgentAnnex::of),
             images = pending.images,
             contextLabel = pending.label,
         )
+        if (page != null) AgentPageSessions.remember(page, vm.currentSessionId)
     }
 
     // 从小贴士「去试试」进来：直接打开设置页（同样等这一页真显示着再取）
@@ -170,11 +189,10 @@ fun AgentScreen(
     }
     // 宽屏下会话列表是常驻左栏，根本没有「抽屉开没开」这回事。
     val isWide = com.xjtu.toolbox.ui.isWideLayout()
-    var drawerOpen by rememberSaveable { mutableStateOf(false) }
-    // 长按会话 → 操作菜单 → 改名 / 删除确认
+    var drawerOpen by remember { mutableStateOf(false) }
+    // 长按会话 → 操作菜单 / 改名 / 删除确认（同一弹窗内切换，避免连环关闭再打开）
     var actionTarget by remember { mutableStateOf<AgentSession?>(null) }
-    var renameTarget by remember { mutableStateOf<AgentSession?>(null) }
-    var deleteTarget by remember { mutableStateOf<AgentSession?>(null) }
+    var actionMode by remember { mutableStateOf(0) } // 0=菜单 1=重命名 2=删除确认
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(drawerOpen) {
         if (drawerOpen) keyboard?.hide()
@@ -184,11 +202,10 @@ fun AgentScreen(
     // 以前这里会自己建一个没有顶栏在用的 MIUIX 行为，列表照样挂着它，手指上滑会被它吃掉，
     // 小岱的列表于是只能下滑。
     val effectiveScrollBehavior = scrollBehavior
-    // 宽屏不拦抽屉：没有抽屉可关，再拦就是吃掉一次返回。
-    BackHandler(enabled = showConfig || (drawerOpen && !isWide) || showContextExhaustedDialog) {
+    // 历史对话菜单是弹窗，返回键它自己收
+    BackHandler(enabled = showConfig || showContextExhaustedDialog) {
         when {
             showContextExhaustedDialog -> showContextExhaustedDialog = false
-            drawerOpen && !isWide -> drawerOpen = false
             else -> showConfig = false
         }
     }
@@ -199,7 +216,7 @@ fun AgentScreen(
         drawerOpen = false
     }
 
-    // 顶栏按钮都在右边：历史对话、新对话、设置；历史侧栏也从右边展开。两种宿主形态共用同一份，
+    // 顶栏按钮都在右边：历史对话、新对话、设置；历史对话从按钮下方弹出菜单。两种宿主形态共用同一份，
     // tab 模式下交给 MainScreen 的顶栏。lambda 捕获的是委托属性，状态变化时宿主自己重组。
     // 设置页打开时宿主顶栏被盖住（没有 [overlays] 的端盖不住，所以回调里也要拦）。
     // 宽屏的历史对话常驻左栏，不送开关按钮。
@@ -209,8 +226,24 @@ fun AgentScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!isWide) {
-                CouiToolbarActionButton(onClick = { if (!showConfig) drawerOpen = !drawerOpen }) {
-                    Icon(Icons.Default.History, contentDescription = if (drawerOpen) "收起历史对话" else "历史对话")
+                // 菜单和按钮在同一个 Box 里：弹窗锚在按钮上
+                Box {
+                    CouiToolbarActionButton(onClick = { if (!showConfig) drawerOpen = !drawerOpen }) {
+                        Icon(Icons.Default.History, contentDescription = if (drawerOpen) "收起历史对话" else "历史对话")
+                    }
+                    SessionMenu(
+                        expanded = drawerOpen,
+                        sessions = vm.sessions,
+                        currentId = vm.currentSessionId,
+                        onDismiss = { drawerOpen = false },
+                        onSelect = { vm.switchSession(it); drawerOpen = false },
+                        onLongPress = {
+                            actionTarget = it
+                            actionMode = 0
+                            drawerOpen = false
+                        },
+                        onNewChat = { startNewChat() },
+                    )
                 }
             }
             CouiToolbarActionButton(onClick = { if (!showConfig) startNewChat() }) {
@@ -235,18 +268,9 @@ fun AgentScreen(
         }
     }
 
-    // 全屏层：窄屏的历史对话侧栏 + 设置二级页。
+    // 全屏层：设置二级页。
     val overlayContent: @Composable () -> Unit = {
         Box(Modifier.fillMaxSize()) {
-            if (!isWide) SessionDrawer(
-                open = drawerOpen,
-                sessions = vm.sessions,
-                currentId = vm.currentSessionId,
-                onClose = { drawerOpen = false },
-                onSelect = { vm.switchSession(it); drawerOpen = false },
-                // 对话框在 Scaffold 的弹窗宿主里，侧栏盖在它上面，先收起来
-                onLongPress = { actionTarget = it; drawerOpen = false },
-            )
             AnimatedVisibility(
                 visible = showConfig,
                 enter = slideInHorizontally(tween(260)) { it } + fadeIn(tween(200)),
@@ -285,6 +309,7 @@ fun AgentScreen(
                 config = config,
                 host = host,
                 imagePicker = imagePicker,
+                voiceInput = voiceInput,
                 gapNote = host.gapNote,
                 hero = hero,
                 pokeWhisper = pokeWhisper,
@@ -310,91 +335,79 @@ fun AgentScreen(
             // OverlayDialog 必须在 Scaffold content 里：靠 Scaffold 提供的弹窗宿主渲染。
             // 写在 Scaffold 外面会注册进空列表，点了没反应。
             actionTarget?.let { target ->
+                var renameDraft by remember(target.id, actionMode) { mutableStateOf(target.title) }
                 OverlayDialog(
                     show = true,
-                    title = target.title,
+                    title = when (actionMode) {
+                        1 -> "重命名对话"
+                        2 -> "删除对话？"
+                        else -> target.title
+                    },
+                    summary = if (actionMode == 2) "「${target.title}」将被彻底清除，无法恢复。" else null,
                     onDismissRequest = { actionTarget = null },
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            text = "重命名",
-                            onClick = { renameTarget = target; actionTarget = null },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        TextButton(
-                            text = "删除",
-                            onClick = { deleteTarget = target; actionTarget = null },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = com.xjtu.toolbox.ui.components.appDangerTextButtonColors(),
-                        )
-                        TextButton(
-                            text = "取消",
-                            onClick = { actionTarget = null },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            renameTarget?.let { target ->
-                var name by remember(target.id) { mutableStateOf(target.title) }
-                OverlayDialog(
-                    show = true,
-                    title = "重命名对话",
-                    onDismissRequest = { renameTarget = null },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        TextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = "对话标题",
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(Modifier.fillMaxWidth()) {
+                    when (actionMode) {
+                        1 -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            TextField(
+                                value = renameDraft,
+                                onValueChange = { renameDraft = it },
+                                label = "对话标题",
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(Modifier.fillMaxWidth()) {
+                                TextButton(
+                                    text = "返回",
+                                    onClick = { actionMode = 0 },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(20.dp))
+                                TextButton(
+                                    text = "确定",
+                                    onClick = {
+                                        vm.renameSession(target.id, renameDraft)
+                                        actionTarget = null
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                )
+                            }
+                        }
+                        2 -> Row(Modifier.fillMaxWidth()) {
                             TextButton(
-                                text = "取消",
-                                onClick = { renameTarget = null },
+                                text = "返回",
+                                onClick = { actionMode = 0 },
                                 modifier = Modifier.weight(1f),
                             )
                             Spacer(Modifier.width(20.dp))
                             TextButton(
-                                text = "确定",
+                                text = "删除",
                                 onClick = {
-                                    vm.renameSession(target.id, name)
-                                    renameTarget = null
+                                    vm.deleteSession(target.id)
+                                    actionTarget = null
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                colors = com.xjtu.toolbox.ui.components.appDangerTextButtonColors(),
                             )
                         }
-                    }
-                }
-            }
-
-            deleteTarget?.let { target ->
-                OverlayDialog(
-                    show = true,
-                    title = "删除对话？",
-                    summary = "「${target.title}」将被彻底清除，无法恢复。",
-                    onDismissRequest = { deleteTarget = null },
-                ) {
-                    Row(Modifier.fillMaxWidth()) {
-                        TextButton(
-                            text = "取消",
-                            onClick = { deleteTarget = null },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(20.dp))
-                        TextButton(
-                            text = "删除",
-                            onClick = {
-                                vm.deleteSession(target.id)
-                                deleteTarget = null
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = com.xjtu.toolbox.ui.components.appDangerTextButtonColors(),
-                        )
+                        else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                text = "重命名",
+                                onClick = { actionMode = 1 },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            TextButton(
+                                text = "删除",
+                                onClick = { actionMode = 2 },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = com.xjtu.toolbox.ui.components.appDangerTextButtonColors(),
+                            )
+                            TextButton(
+                                text = "取消",
+                                onClick = { actionTarget = null },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }

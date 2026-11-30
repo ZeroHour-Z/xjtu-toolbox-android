@@ -77,6 +77,9 @@ interface AgentHost {
     fun setAlarm(hour: Int?, minute: Int?, message: String?, days: String?): String =
         ToolReply.notFound("tool", AgentCapability.ALARM.tool ?: "")
 
+    /** `app_setting` 认哪几项（工具表里的枚举）。 */
+    val appSettingKeys: List<String> get() = AGENT_ALL_SETTING_KEYS
+
     /** `app_setting` 不给 value：列出全部设置项的当前值与可选值。 */
     fun readAppSettings(): String =
         ToolReply.notFound("tool", AgentCapability.APP_SETTINGS.tool ?: "")
@@ -160,6 +163,43 @@ fun interface AgentImagePicker {
         /** 没有相册的端：点了什么都不会发生（而且那一档本来就不画）。 */
         val None: AgentImagePicker = AgentImagePicker { _, _ -> }
     }
+}
+
+enum class VoicePhase { IDLE, RECORDING, TRANSCRIBING }
+
+/** 语音输入（[AgentCapability.VOICE_INPUT]）：点一下开始录，再点一下停下转成文字。 */
+interface AgentVoiceInput {
+    /** 输入栏按它画麦克风；实现方要用 Compose 状态，变了才重画。 */
+    val phase: VoicePhase
+
+    /** 录音中的实时音量 0..1（倾听动画与波形用）；不在录时为 0。 */
+    val level: Float get() = 0f
+
+    /** 录音中则停下、用 [apiKey] 识别，文字交给 [onText]；空闲则开始录。识别中点了不理。 */
+    fun toggle(apiKey: String, onText: (String) -> Unit)
+
+    /**
+     * 按住说（小岱球长按）：开始录。还没有麦克风权限时只去申请、不开录——手指早松开了，
+     * 申请回来再自动录会录进一段没人说话的空白。
+     */
+    fun begin(apiKey: String, onText: (String) -> Unit) {
+        if (phase == VoicePhase.IDLE) toggle(apiKey, onText)
+    }
+
+    /** 松手：停下并识别；[cancel] 为真（上滑取消）则丢掉这段，不识别。 */
+    fun end(cancel: Boolean = false) {
+        if (phase == VoicePhase.RECORDING) toggle("") {}
+    }
+}
+
+/** 工具层交给聊天页的导航：工具在后台协程里跑，跳页得由界面来做。 */
+object AgentNavigator {
+    private val requests = kotlinx.coroutines.flow.MutableSharedFlow<com.xjtu.toolbox.nav.AppRoute>(extraBufferCapacity = 1)
+
+    /** 聊天页没在收（不在前台）返回 false，免得工具报「已打开」实际没动。 */
+    fun open(route: com.xjtu.toolbox.nav.AppRoute): Boolean = requests.subscriptionCount.value > 0 && requests.tryEmit(route)
+
+    suspend fun collect(onRoute: (com.xjtu.toolbox.nav.AppRoute) -> Unit): Nothing = requests.collect { onRoute(it) }
 }
 
 /** 设置项取值那几句人话的解析（`true/1/on/yes/开/开启` …），`app_setting` 的写入方共用。 */

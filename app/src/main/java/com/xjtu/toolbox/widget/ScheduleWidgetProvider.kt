@@ -19,6 +19,8 @@ import com.xjtu.toolbox.main.BottomTab
 import com.xjtu.toolbox.MainActivity
 import com.xjtu.toolbox.R
 import com.xjtu.toolbox.schedule.CourseItem
+import com.xjtu.toolbox.schedule.ExamItem
+import com.xjtu.toolbox.schedule.ExamSchedule
 import com.xjtu.toolbox.schedule.ScheduleCache
 import com.xjtu.toolbox.data.AppDatabase
 import com.xjtu.toolbox.data.DataCache
@@ -58,6 +60,10 @@ internal data class WidgetCourse(
      * 比课名可靠（两边对全角括号、班号后缀的写法未必一致）。
      */
     val courseCode: String = "",
+    /** 是否为考试条目（小组件展示考试标识与警示色，智能卡片不将其纳入上课考勤）。 */
+    val isExam: Boolean = false,
+    /** 自定义时间文案（如无具体起止时刻的考试显示「时间待定」或「14:30」）；空串按 startMinute/endMinute 格式化。 */
+    val timeText: String = "",
 )
 
 /**
@@ -101,6 +107,20 @@ object ScheduleWidgetUpdater {
 
     private const val PREFS_NAME = "schedule_widget_prefs"
     private const val KEY_WEEK_OFFSET = "week_offset"
+    /** 小组件上是否显示考场与座位号。默认不显示：桌面谁都看得到，考场座位属于个人信息。 */
+    private const val KEY_SHOW_EXAM_PLACE = "show_exam_place"
+
+    /** 考场被隐藏时小组件上显示的占位文案。 */
+    internal const val EXAM_PLACE_HIDDEN = "考场在 App 内查看"
+
+    fun showExamPlace(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_SHOW_EXAM_PLACE, false)
+
+    fun setShowExamPlace(context: Context, show: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_SHOW_EXAM_PLACE, show).apply()
+        // 已经画在桌面上的考场要立刻换掉，不等下一次定时刷新
+        requestUpdate(context, resetToToday = false)
+    }
     private const val KEY_DAY_OF_WEEK = "day_of_week"
     /** 周次偏移、选中星期是哪天定下的；换了一天就作废，回到今天。 */
     private const val KEY_BROWSE_DATE = "browse_date"
@@ -108,7 +128,7 @@ object ScheduleWidgetUpdater {
     private const val MAX_WEEK_OFFSET = 30
 
     private val clockListeners = mutableMapOf<WidgetSize, AlarmManager.OnAlarmListener>()
-    private val clockHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val clockHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     private val holidayFetchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -223,10 +243,8 @@ object ScheduleWidgetUpdater {
     }
 
     private fun buildLaunchPendingIntent(context: Context): PendingIntent {
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_LAUNCH_ROUTE, AppRoute.Main.id)
+        val launchIntent = MainActivity.internalLaunchIntent(context, AppRoute.Main.id).apply {
             putExtra(MainActivity.EXTRA_LAUNCH_TAB, BottomTab.COURSES.name)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         return PendingIntent.getActivity(
             context,
@@ -358,11 +376,21 @@ object ScheduleWidgetUpdater {
             .orEmpty()
         val todayCourses = term.coursesOn(today)
         val tomorrowCourses = term.coursesOn(tomorrow)
-        // 今天没课：明天有课就报明天几节、几点开始，否则往后找最近的一节
+        // 今天没课：明天有安排就报明天几节（或几场考试）、几点开始，否则往后找最近一项
         val todayEmpty = EmptyState(
             title = term.holidays[today] ?: "今天没课",
             detail = tomorrowCourses.firstOrNull()
-                ?.let { "明天 ${tomorrowCourses.size} 节，${formatClock(it.startMinute)} 开始" }
+                ?.let { first ->
+                    val countLabel = if (tomorrowCourses.all { it.isExam }) {
+                        "${tomorrowCourses.size} 场考试"
+                    } else {
+                        "${tomorrowCourses.size} 节"
+                    }
+                    val startHint = first.takeIf { it.startMinute < CourseItem.MINUTES_PER_DAY }
+                        ?.let { "，${formatClock(it.startMinute)} 开始" }
+                        .orEmpty()
+                    "明天 $countLabel$startHint"
+                }
                 ?: term.nextClassText(from = today.plusDays(2), today),
         )
         // 明天没课：今天那栏已经报过下一节就不重复
@@ -389,31 +417,72 @@ object ScheduleWidgetUpdater {
     /** 往后最多找几天的下一节课。 */
     private const val LOOKAHEAD_DAYS = 14L
 
+    /** 考试条目在桌面小组件里的警示色（与全 App 考试红一致）。 */
+    internal const val EXAM_WIDGET_COLOR = 0xFFE5484D.toInt()
+
+    /** 将落在 [date] 的考试转成桌面小组件条目（去重、容错、按开考时间排序）。 */
+    internal fun examsToWidgetCourses(
+        exams: List<ExamItem>,
+        date: LocalDate,
+        now: LocalDateTime,
+        showPlace: Boolean = false,
+    ): List<WidgetCourse> = ExamSchedule.onDate(exams, date.toKx()).map { entry ->
+        val start = entry.startMinute ?: CourseItem.MINUTES_PER_DAY
+        val end = entry.endMinute ?: start
+        WidgetCourse(
+            name = entry.exam.courseName.ifBlank { "考试" },
+            location = if (showPlace) entry.placeLabel else EXAM_PLACE_HIDDEN,
+            startMinute = start,
+            endMinute = end,
+            color = EXAM_WIDGET_COLOR,
+            done = entry.isDoneAt(now.toKx()),
+            courseCode = ExamSchedule.examCourseCode(entry.exam, date.toKx()),
+            isExam = true,
+            timeText = entry.timeDisplayText(),
+        )
+    }
+
+    /** 合并同一天的课程与考试条目：按开始时刻排序，同时刻考试排在前。 */
+    internal fun mergeDayItems(
+        courses: List<WidgetCourse>,
+        exams: List<WidgetCourse>,
+    ): List<WidgetCourse> = (courses + exams).sortedWith(
+        compareBy<WidgetCourse>({ it.startMinute }, { it.endMinute }, { !it.isExam }),
+    )
+
     /**
-     * 一次读好的本学期课表（教务课 + 自建日程）、开学日期和节假日，按日期取课。
+     * 一次读好的本学期课表（教务课 + 自建日程）、考试、开学日期和节假日，按日期取课。
      * 以前每取一天都要查一次 Room，往后找下一节课时就是十几次。
      */
     private class TermSchedule(
         val all: List<CourseItem>,
         val startDate: LocalDate?,
         val holidays: Map<LocalDate, String>,
+        val exams: List<ExamItem> = emptyList(),
+        val showExamPlace: Boolean = false,
     ) {
         // 按整学期的课分配颜色，和课表页一样，避开撞色的顺延结果才对得上
         private val colors = courseColorMap(all.map { it.courseName })
 
-        /** 某一天的课，按开始时间排。节假日只滤掉教务的课，自建日程照常显示。 */
-        fun coursesOn(date: LocalDate, now: LocalDateTime = LocalDateTime.now(com.xjtu.toolbox.util.CampusZoneId)): List<WidgetCourse> {
+        /** 某一天的课与考试，按开始时间排。节假日只滤掉教务的课，自建日程与考试照常显示。 */
+        fun coursesOn(
+            date: LocalDate,
+            now: LocalDateTime = LocalDateTime.now(com.xjtu.toolbox.util.CampusZoneId),
+            includeExams: Boolean = true,
+        ): List<WidgetCourse> {
             val isHoliday = date in holidays
             // 没有开学日期就算不出周次；这时按星期给出全部同星期的课，总好过一片空白
             val week = startDate?.let { com.xjtu.toolbox.schedule.TermWeeks.weekOf(it.toKx(), date.toKx()) }
-            return all
+            val classItems = all
                 .filter { it.dayOfWeek == date.dayOfWeek.value }
                 .filter { !isHoliday || it.isUserCreated }
                 .filter { week == null || it.isInWeek(week) }
                 .toWidgetCourses(date, colors, now)
+            if (!includeExams || exams.isEmpty()) return classItems
+            return mergeDayItems(classItems, examsToWidgetCourses(exams, date, now, showExamPlace))
         }
 
-        /** 从 [from]（含）起两周内最近一节还没上完的课，写成「下一节 10/8 周四 08:00 高等数学」。 */
+        /** 从 [from]（含）起两周内最近一项还没结束的课或考试。 */
         fun nextClassText(from: LocalDate, today: LocalDate): String {
             val (date, course) = (0 until LOOKAHEAD_DAYS)
                 .map { from.plusDays(it) }
@@ -424,14 +493,27 @@ object ScheduleWidgetUpdater {
                 today.plusDays(1) -> "明天"
                 else -> "${date.monthValue}/${date.dayOfMonth} 周${weekdayLabel(date.dayOfWeek.value)}"
             }
-            return "下一节 $day ${formatClock(course.startMinute)} ${course.name}"
+            return if (course.isExam) {
+                val whenText = if (course.startMinute < CourseItem.MINUTES_PER_DAY) {
+                    formatClock(course.startMinute)
+                } else {
+                    course.timeText.ifBlank { "时间待定" }
+                }
+                "下一场考试 $day $whenText ${course.name}"
+            } else {
+                "下一节 $day ${formatClock(course.startMinute)} ${course.name}"
+            }
         }
     }
 
     private fun loadTerm(context: Context): TermSchedule? {
         val cache = DataCache(context)
         val termCode = resolveTermCode(context, cache) ?: return null
-        return TermSchedule(allCoursesOf(context, cache, termCode), readStartDate(cache, termCode), widgetHolidays(context))
+        val exams = ScheduleCache.readExams(cache, termCode).orEmpty()
+        return TermSchedule(
+            allCoursesOf(context, cache, termCode), readStartDate(cache, termCode), widgetHolidays(context), exams,
+            showExamPlace = showExamPlace(context),
+        )
     }
 
     private fun formatClock(minute: Int): String = "%02d:%02d".format(minute / 60, minute % 60)
@@ -464,8 +546,8 @@ object ScheduleWidgetUpdater {
         }.sortedWith(compareBy({ it.startMinute }, { it.endMinute }))
     }
 
-    internal fun todayCourses(context: Context): List<WidgetCourse> =
-        loadTerm(context)?.coursesOn(LocalDate.now(com.xjtu.toolbox.util.CampusZoneId)).orEmpty()
+    internal fun todayCourses(context: Context, includeExams: Boolean = true): List<WidgetCourse> =
+        loadTerm(context)?.coursesOn(LocalDate.now(com.xjtu.toolbox.util.CampusZoneId), includeExams = includeExams).orEmpty()
 
     /**
      * 当前学期码（如 `2025-2026-2`）。没缓存返回 null。
@@ -506,7 +588,7 @@ object ScheduleWidgetUpdater {
         val nowMinute = now.hour * 60 + now.minute
         val at = todayCourses(context)
             .flatMap { listOf(it.startMinute, it.endMinute) }
-            .filter { it > nowMinute }
+            .filter { it in (nowMinute + 1) until CourseItem.MINUTES_PER_DAY }
             .minOrNull()
             // 结束在 24:00 的条目落到明天零点，和跨天刷新是同一次
             ?.let { today.atStartOfDay().plusMinutes(it.toLong()) }
@@ -575,6 +657,7 @@ object ScheduleWidgetUpdater {
             )
 
         val allCourses = allCoursesOf(context, cache, termCode)
+        val exams = ScheduleCache.readExams(cache, termCode).orEmpty()
         // 按整学期的课分配颜色，和课表页一样，避开撞色的顺延结果才对得上
         val colors = courseColorMap(allCourses.map { it.courseName })
 
@@ -584,8 +667,11 @@ object ScheduleWidgetUpdater {
             com.xjtu.toolbox.schedule.TermWeeks.weekOf(it.toKx(), nowDate.toKx())
         }
 
-        val maxWeek = ScheduleCache.totalWeeks(cache, termCode, allCourses)
-            .takeIf { it > 0 } ?: com.xjtu.toolbox.schedule.TermWeeks.DEFAULT_TOTAL_WEEKS
+        // 考试周常排在最后一个教学周之后：上限要算上考试周，不然当天会被截到前面某一周、考试看不到
+        val maxWeek = maxOf(
+            ScheduleCache.totalWeeks(cache, termCode, allCourses),
+            ExamSchedule.maxWeekOf(exams, startDate?.toKx()),
+        ).takeIf { it > 0 } ?: com.xjtu.toolbox.schedule.TermWeeks.DEFAULT_TOTAL_WEEKS
         val firstTeachWeek = allCourses
             .asSequence()
             .flatMap { course ->
@@ -597,7 +683,9 @@ object ScheduleWidgetUpdater {
         val displayBaseWeek = when {
             baseWeek == null -> null
             baseWeek <= 0 -> 1
-            firstTeachWeek != null && baseWeek in 1..maxWeek && baseWeek < firstTeachWeek -> firstTeachWeek
+            // 开学头几周没课时默认跳到第一个教学周；但本周有考试就留在本周，不然今天的考试看不到
+            firstTeachWeek != null && baseWeek in 1..maxWeek && baseWeek < firstTeachWeek &&
+                !ExamSchedule.hasExamInWeek(exams, startDate?.toKx(), baseWeek) -> firstTeachWeek
             else -> baseWeek.coerceIn(1, maxWeek)
         }
         val weekOffset = getWeekOffset(context)
@@ -619,11 +707,16 @@ object ScheduleWidgetUpdater {
         val holidayDates = widgetHolidays(context)
         val isHoliday = holidayDates.containsKey(selectedDate)
 
-        val todayCourses = allCourses
+        val classCourses = allCourses
             .filter { !isHoliday || it.isUserCreated }
             .filter { it.dayOfWeek == selectedDayOfWeek }
             .filter { if (shouldFilterByWeek) it.isInWeek(effectiveWeek) else true }
             .toWidgetCourses(selectedDate, colors, nowAt)
+        val todayCourses = if (exams.isEmpty()) {
+            classCourses
+        } else {
+            mergeDayItems(classCourses, examsToWidgetCourses(exams, selectedDate, nowAt, showExamPlace(context)))
+        }
 
         val weekText = if (baseWeek != null) {
             if (baseWeek <= 0) "未开学" else "第${effectiveWeek}周"
@@ -632,7 +725,7 @@ object ScheduleWidgetUpdater {
         }
 
         // 没课：放假就写节日名；下一节从所看那天的次日找，看的是过去的日子就从今天找
-        val term = TermSchedule(allCourses, startDate, holidayDates)
+        val term = TermSchedule(allCourses, startDate, holidayDates, exams)
         return WidgetScheduleData(
             weekText = weekText,
             dayText = dayText,
@@ -733,7 +826,10 @@ object ScheduleWidgetUpdater {
     }
 
     private fun hasScheduleCache(cache: DataCache, termCode: String): Boolean =
-        termCode.isNotBlank() && !ScheduleCache.readCourses(cache, termCode).isNullOrEmpty()
+        termCode.isNotBlank() && (
+            !ScheduleCache.readCourses(cache, termCode).isNullOrEmpty() ||
+                !ScheduleCache.readExams(cache, termCode).isNullOrEmpty()
+            )
 }
 
 /**

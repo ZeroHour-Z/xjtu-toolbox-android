@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!--
+        插件要对接外部应用（第一个是「校园网络助手」的遥控 Service）：Android 11 起不声明就看不到别人的包，
+        bindService 直接失败。本项目不经 Google Play 分发，用 QUERY_ALL_PACKAGES 而不是一条条写 queries，
+        免得每接一个新应用都要改宿主、再发一次版。
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -35,6 +41,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <!-- 小岱语音输入，点麦克风时才申请 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- 屁岱的 my_location：用户问「附近」时定位一次，换算成最近的楼；不在后台跟踪。 -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -127,10 +137,15 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
-                <data android:scheme="file" />
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity-alias>
+
+        <!-- 通知、桌面小组件、应用快捷方式专用的内部入口：不导出，防止第三方应用伪造 EXTRA_LAUNCH_ROUTE 等内部 extra。 -->
+        <activity-alias
+            android:name=".InternalLaunch"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
 
         <activity-alias
             android:name=".agent.AskPidaiFromNotice"

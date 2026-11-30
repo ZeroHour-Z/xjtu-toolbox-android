@@ -2,6 +2,7 @@ package com.xjtu.toolbox.settings
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.xjtu.toolbox.home.BottomBarRules
 import com.xjtu.toolbox.nav.AppRoute
 
 /** 设置页里那些只有某些端才真会照着办的行。 */
@@ -44,6 +45,9 @@ enum class SettingsRow {
 
     /** 课表显示考勤角标。 */
     SCHEDULE_ATTENDANCE,
+
+    /** 内置浏览器的网页是否跟随深色模式（有内置浏览器的端才列）。 */
+    BROWSER_DARK,
 }
 
 /** 一条更新日志。 */
@@ -93,12 +97,18 @@ interface SettingsHost {
     /** 打开一个外链（关于与致谢那几行的项目主页 / 许可证）。 */
     val onOpenUrl: (String) -> Unit
 
+    /** 底栏的约束（哪些功能能放、小岱占不占一格）；默认不限。 */
+    val bottomBarRules: BottomBarRules get() = BottomBarRules()
+
     /** 功能图标（底栏候选列表用，与首页宫格同一套）；null = 不画图标。 */
     val serviceIcon: ((AppRoute) -> ImageVector)? get() = null
     val launcherShortcutPreference: (@Composable () -> Unit)? get() = null
 
     /** 「小岱」整页设置；没接小岱的端（桌面 / Web）为 null，整条不出现。 */
     val agentPage: (@Composable (onBack: () -> Unit) -> Unit)? get() = null
+
+    /** 「插件」整页管理；只有能加载 dex 的端（Android）接，桌面 / Web 为 null，整条不出现。 */
+    val pluginsPage: (@Composable (onBack: () -> Unit) -> Unit)? get() = null
 
     /** 「关于 → 岱宗盒子的故事」的正文（外壳与顶栏由设置页给）；没有项目数据的端为 null，整条不出现。 */
     val projectStoryPage: (@Composable () -> Unit)? get() = null

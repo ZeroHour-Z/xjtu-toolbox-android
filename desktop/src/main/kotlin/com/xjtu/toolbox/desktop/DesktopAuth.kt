@@ -20,6 +20,7 @@ import com.xjtu.toolbox.auth.LibrarySession
 import com.xjtu.toolbox.auth.QmsSession
 import com.xjtu.toolbox.auth.SessionBackend
 import com.xjtu.toolbox.auth.SessionManager
+import com.xjtu.toolbox.auth.SsSession
 import com.xjtu.toolbox.auth.SiteSession
 import com.xjtu.toolbox.auth.VenueSession
 import com.xjtu.toolbox.auth.YwtbSession
@@ -34,6 +35,7 @@ import com.xjtu.toolbox.auth.ensureSite
 import com.xjtu.toolbox.error.FriendlyError
 import com.xjtu.toolbox.library.LibrarySource
 import com.xjtu.toolbox.platform.JvmCredentialStore
+import com.xjtu.toolbox.platform.SecretProtectionException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,8 @@ import kotlinx.coroutines.launch
 /** 桌面端的「自己登录」：会话管家 + 凭据存储 + MFA 宿主状态，装在一个对象里。 */
 class DesktopAuth(
     private val credentials: JvmCredentialStore = JvmCredentialStore(),
+    /** 设置里的连接模式（自动 / 强制直连 / 强制 WebVPN）；每次判校内外时现读。 */
+    private val networkMode: () -> String = { desktopSettings.networkMode },
 ) {
 
     /** 会话管家：双 backend（直连 / WebVPN）、站点注册中心、MFA 状态机宿主。 */
@@ -77,6 +81,9 @@ class DesktopAuth(
         register(JiaocaiSession())
 
         register(LmsSession())
+
+        // 智慧社区（活动报名）：进门时才登录，不进预热名单
+        register(SsSession())
 
         // 学生评教（QMS）：本科评教走它；公网直连，不走 WebVPN。
         register(QmsSession())
@@ -137,6 +144,14 @@ class DesktopAuth(
             adoptAccount(account)
             return
         }
+        try {
+            importSingleAccount()
+        } catch (_: SecretProtectionException) {
+            // 读不出或写不进账号表都走登录页，旧凭据留着下次再导
+        }
+    }
+
+    private fun importSingleAccount() {
         val (savedUsername, savedPassword) = credentials.load() ?: return
         val imported = Account(
             accountId = savedUsername,
@@ -246,12 +261,19 @@ class DesktopAuth(
 
     /**
      * 判校内外：校外时图书馆、考勤这类只在校内可达的站点改走内置 WebVPN。判定落定前它们登录会先等着。
-     * 登录、冷启动恢复、切账号时各判一次。
+     * 登录、冷启动恢复、切账号、改连接模式时各判一次；设置里指定了模式就不探测。
      */
     fun detectAccessMode() {
-        networkJob?.cancel()
+        // 旧任务取消后要等它真结束：`CampusProbe.applyAccessMode` 中间没有取消检查，
+        // 旧结论若晚一步写回，会盖掉刚选的连接模式。
+        val previous = networkJob
+        previous?.cancel()
         sessionManager.unsettleAccessMode()
-        networkJob = prewarmScope.launch { CampusProbe.applyAccessMode(sessionManager) }
+        val forced = CampusProbe.forcedAccessMode(networkMode())
+        networkJob = prewarmScope.launch {
+            previous?.join()
+            CampusProbe.applyAccessMode(sessionManager, forced)
+        }
     }
 
     private fun cancelPrewarm() {
@@ -384,6 +406,9 @@ class DesktopAuth(
         const val ICLASSFACE_SITE_KEY = IclassfaceSession.SITE_KEY
         /** 教材全文库（`jiaocai1`）那两条路由进门时用的站点。 */
         const val JIAOCAI_SITE_KEY = JiaocaiSession.SITE_KEY
+
+        /** 智慧社区（`ss`）：活动报名那一屏进门时用它。 */
+        const val SS_SITE_KEY = SsSession.SITE_KEY
 
         /** 学生评教（`qms`）。本科评教那一屏进门时用它。 */
         const val QMS_SITE_KEY = QmsSession.SITE_KEY

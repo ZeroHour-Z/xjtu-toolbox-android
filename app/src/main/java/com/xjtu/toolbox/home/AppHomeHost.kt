@@ -3,6 +3,7 @@ package com.xjtu.toolbox.home
 import android.app.Activity
 import android.content.Context
 import com.xjtu.toolbox.notification.AutoDndScheduler
+import com.xjtu.toolbox.plugin.rememberPluginServices
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.EventNote
@@ -201,29 +202,17 @@ internal fun rememberAppHome(
     // 常用入口：用户置顶过就按置顶的来，否则按使用频率取 4 个。它是**额外**的入口，分类里照常保留。
     val settings = remember { com.xjtu.toolbox.settings.SettingsStore() }
     var pinnedQuick by remember { mutableStateOf(settings.pinnedQuickRoutes) }
-    val quickCandidateKeys = remember {
-        listOf(
-            AppRoute.CampusCard,
-            AppRoute.EmptyRoom,
-            AppRoute.PaymentCode,
-            AppRoute.Notification,
-            AppRoute.JwappScore,
-            AppRoute.Coupon,
-            AppRoute.Library,
-            AppRoute.Lms(),
-            AppRoute.Agent,
-        ).map { it.id }
-    }
-    val usageQuick = remember(quickCandidateKeys) {
+    val quickCandidateKeys = HomeQuickRoutes.CANDIDATE_KEYS
+    val usageQuick = remember {
         ServiceUsageTracker.topKeys(
             context,
             quickCandidateKeys,
-            n = 4,
-            fallback = listOf(AppRoute.CampusCard.id, AppRoute.EmptyRoom.id, AppRoute.Notification.id) + quickCandidateKeys
-        ).filter { it in quickCandidateKeys }.distinct().take(4)
+            n = HomeQuickRoutes.MAX,
+            fallback = HomeQuickRoutes.FALLBACK_KEYS,
+        ).filter { it in quickCandidateKeys }.distinct().take(HomeQuickRoutes.MAX)
     }
     val quickRoutes = if (showQuickActions) {
-        (pinnedQuick ?: usageQuick).mapNotNull { key -> AppServices.homeFor(audience).firstOrNull { it.route.id == key }?.route }
+        HomeQuickRoutes.resolve(pinnedQuick ?: usageQuick, audience)
     } else {
         emptyList()
     }
@@ -275,6 +264,8 @@ internal fun rememberAppHome(
     val statsNow = rememberUpdatedState(homeStats)
     val quickNow = rememberUpdatedState(quickRoutes)
     val editableNow = rememberUpdatedState(showQuickActions)
+    // 插件公开页：装/卸、启用/停用会让 records 变，首页目录跟着重组
+    val pluginExtrasNow = rememberUpdatedState(rememberPluginServices())
     val loggedInNow = rememberUpdatedState(isLoggedIn)
     val navigateNow = rememberUpdatedState(onNavigate)
     val profileNow = rememberUpdatedState(onNavigateToProfile)
@@ -296,6 +287,7 @@ internal fun rememberAppHome(
             add(HomeCard.INBOX)
         }
         override val inbox: HomeInboxSummary? get() = inboxNow.value
+        override val extraServices: List<AppService> get() = pluginExtrasNow.value
 
         override val audience get() = audienceNow.value
         override val greetingName: String get() = greetingNow.value

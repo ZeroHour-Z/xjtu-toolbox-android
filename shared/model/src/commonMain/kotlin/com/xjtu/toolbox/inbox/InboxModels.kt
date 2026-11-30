@@ -83,6 +83,8 @@ data class InboxData(
     val cleared: Set<String> = emptySet(),
     /** 列表项左右滑做什么。 */
     val swipe: InboxSwipeSettings = InboxSwipeSettings(),
+    /** 用户置顶的消息分类：这几类单列一组排在最前面。 */
+    val pinned: Set<String> = emptySet(),
 )
 
 /** 列表项滑动可选的动作。存的是 [key]：改字面、加动作都不影响老数据。 */
@@ -184,6 +186,10 @@ object InboxCategories {
     fun school(label: String) = SCHOOL_PREFIX + label
     fun isSchool(key: String) = key.startsWith(SCHOOL_PREFIX)
     fun schoolLabel(key: String) = key.removePrefix(SCHOOL_PREFIX)
+
+    /** 分类的显示名，和收纳设置里的开关同名。 */
+    fun label(key: String): String =
+        if (isSchool(key)) schoolLabel(key) else (todos + messages).firstOrNull { it.key == key }?.label ?: key
 
     /** 每类一个颜色（ARGB），收纳页图标和桌面小组件的色条共用。 */
     fun argb(category: String): Int = when (category) {
@@ -317,6 +323,15 @@ object InboxRules {
     fun unignore(data: InboxData, id: String): InboxData = data.copy(
         ignored = data.ignored - id,
         finished = data.finished.filterNot { it.item.id == id && it.ignored },
+    )
+
+    /** 彻底移除一条待办（不进「已完成」）：自建待办被删除时用，避免和「完成 / 忽略」一样留在已完成列表里。 */
+    fun dropTodo(data: InboxData, id: String): InboxData = data.copy(
+        todos = data.todos.mapValues { (_, list) -> list.filter { it.id != id } },
+        finished = data.finished.filter { it.item.id != id },
+        seenTodos = data.seenTodos - id,
+        ignored = data.ignored - id,
+        importance = data.importance - id,
     )
 
     /** 滑掉消息：不再显示，同时记成已读，角标随之减掉。 */
@@ -482,6 +497,8 @@ object InboxStore {
 
     fun unignoreTodo(id: String, account: String? = AccountContext.activeAccountId) = update(account) { InboxRules.unignore(it, id) }
 
+    fun dropTodo(id: String, account: String? = AccountContext.activeAccountId) = update(account) { InboxRules.dropTodo(it, id) }
+
     /** 滑掉一组消息。返回清除前这些消息的已读记录，撤销时交给 [unclearMessages]。 */
     fun clearMessages(ids: Collection<String>): Map<String, Long> {
         val readBefore = load().readAt.filterKeys { it in ids }
@@ -496,8 +513,8 @@ object InboxStore {
         update(AccountContext.activeAccountId) { it.copy(swipe = it.swipe.with(kind, left, action)) }
 
     /** 给一条待办标重要程度；只影响角标与通知措辞，不影响排序。 */
-    fun setImportance(id: String, level: Int) =
-        update(AccountContext.activeAccountId) { InboxRules.setImportance(it, id, level) }
+    fun setImportance(id: String, level: Int, account: String? = AccountContext.activeAccountId) =
+        update(account) { InboxRules.setImportance(it, id, level) }
 
     fun markBubbled(id: String) = update(AccountContext.activeAccountId) { it.copy(bubbled = it.bubbled + id) }
 
@@ -509,6 +526,9 @@ object InboxStore {
 
     fun setEnabled(category: String, enabled: Boolean) =
         update(AccountContext.activeAccountId) { it.copy(off = if (enabled) it.off - category else it.off + category) }
+
+    fun setPinned(category: String, pinned: Boolean) =
+        update(AccountContext.activeAccountId) { it.copy(pinned = if (pinned) it.pinned + category else it.pinned - category) }
 
     fun setSchoolFetchedAt(at: Long, account: String?) = update(account) { it.copy(schoolFetchedAt = at) }
 

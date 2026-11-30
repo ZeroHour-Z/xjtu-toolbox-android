@@ -43,6 +43,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import com.xjtu.toolbox.ui.components.AppCardColor
+import com.xjtu.toolbox.ui.components.AppChipTabRow
 import com.xjtu.toolbox.ui.components.EmptyState
 import com.xjtu.toolbox.ui.components.ErrorState
 import com.xjtu.toolbox.ui.components.LoadingState
@@ -63,6 +64,8 @@ fun DiscussionsScreen(
     onCreate: () -> Unit,
     onOpen: (GithubDiscussion) -> Unit,
     onFilter: (String?) -> Unit,
+    onSections: (Set<DiscussionSection>) -> Unit,
+    onRetryCategories: () -> Unit,
     onState: (DiscussionStateFilter) -> Unit,
     onSort: (DiscussionSort) -> Unit,
     onAuthor: (String?) -> Unit,
@@ -71,11 +74,15 @@ fun DiscussionsScreen(
     onAccount: () -> Unit,
     onFeedback: (() -> Unit)? = null,
 ) {
-    val listState = rememberLazyListState()
+    val listState = key(state.sections, state.filter) { rememberLazyListState() }
+    val sections = remember(state.categories) { discussionSections(state.categories) }
+    val chips = remember(sections, state.sections) {
+        sections.filterKeys { state.sections.isEmpty() || it in state.sections }.values.flatten()
+    }
     // 顶部的刷新圈只跟用户下拉触发的那一次走，滑到底翻页时不转
     var pulling by remember { mutableStateOf(false) }
     LaunchedEffect(state.loading) { if (!state.loading) pulling = false }
-    val nearEnd by remember {
+    val nearEnd by remember(listState) {
         derivedStateOf {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
             last >= listState.layoutInfo.totalItemsCount - 3
@@ -91,106 +98,119 @@ fun DiscussionsScreen(
     val mine = state.author.equals(me, ignoreCase = true)
     val customized = state.stateFilter != DiscussionStateFilter.OPEN || state.sort != DiscussionSort.UPDATED || mine
 
-    CommunityPage(
-        title = "社区",
-        onBack = onBack,
-        root = true,
-        actions = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-            Box {
-                com.xjtu.toolbox.ui.glass.CouiIconMenu(
-                    expanded = showOptions,
-                    onExpandedChange = { showOptions = it },
-                    icon = { Icon(Icons.Outlined.FilterList, contentDescription = "筛选与排序", tint = MiuixTheme.colorScheme.onSurface) },
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp
+        CommunityPage(
+            title = "社区",
+            onBack = onBack,
+            root = true,
+            actions = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    submenu(title = "状态", summary = state.stateFilter.label) {
-                        DiscussionStateFilter.entries.forEach { filter ->
-                            option(filter.label, selected = filter == state.stateFilter) {
-                                onState(filter)
+                    if (!wide) {
+                        DiscussionSectionMenu(sections.keys, state.sections, state.categoriesError, onSections, onRetryCategories)
+                    }
+                    Box {
+                        com.xjtu.toolbox.ui.glass.CouiIconMenu(
+                            expanded = showOptions,
+                            onExpandedChange = { showOptions = it },
+                            icon = { Icon(Icons.Outlined.FilterList, contentDescription = "筛选与排序", tint = MiuixTheme.colorScheme.onSurface) },
+                        ) {
+                            submenu(title = "状态", summary = state.stateFilter.label) {
+                                DiscussionStateFilter.entries.forEach { filter ->
+                                    option(filter.label, selected = filter == state.stateFilter) {
+                                        onState(filter)
+                                    }
+                                }
+                            }
+                            submenu(title = "排序", summary = state.sort.label) {
+                                DiscussionSort.entries.forEach { sort ->
+                                    option(sort.label, selected = sort == state.sort) {
+                                        onSort(sort)
+                                    }
+                                }
+                            }
+                            option("只看我发的", selected = mine) {
+                                onAuthor(if (mine) null else me)
                             }
                         }
-                    }
-                    submenu(title = "排序", summary = state.sort.label) {
-                        DiscussionSort.entries.forEach { sort ->
-                            option(sort.label, selected = sort == state.sort) {
-                                onSort(sort)
-                            }
-                        }
-                    }
-                    option("只看我发的", selected = mine) {
-                        onAuthor(if (mine) null else me)
-                    }
-                }
-                // 改过默认筛选时亮一个小点，免得忘了自己筛过
-                if (customized) Box(
-                    Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp).size(7.dp)
-                        .background(MiuixTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape),
-                )
-            }
-            CommunityBarAction(Icons.Outlined.Edit, "发帖", onClick = onCreate)
-            CommunityBarAction(Icons.Outlined.AccountCircle, "GitHub 账号", onClick = onAccount)
-            }
-        },
-    ) { top ->
-        AppPullToRefresh(
-            isRefreshing = pulling && state.loading,
-            onRefresh = { pulling = true; onRefresh() },
-            scrollBehavior = LocalCommunityBarScroll.current,
-            topPadding = top,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            com.xjtu.toolbox.ui.glass.ReportScrollPosition(listState)
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().overScrollVertical(),
-                contentPadding = tabContentPadding(PaddingValues(start = 12.dp, end = 12.dp, top = top + 8.dp, bottom = 96.dp)),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (state.categories.isNotEmpty()) item(key = "filters") {
-                    // 空串代表「全部」
-                    val names = state.categories.associate { it.id to it.name }
-                    com.xjtu.toolbox.ui.components.AppChipTabRow(
-                        options = listOf("") + state.categories.map { it.id },
-                        selected = state.filter.orEmpty(),
-                        onSelect = { onFilter(it.ifEmpty { null }) },
-                        label = { names[it] ?: "全部" },
-                        // 列表左右留了 12dp：整行伸到屏幕边，滚动渐隐落在边上
-                        bleed = 12.dp,
-                    )
-                }
-                if (onFeedback != null) item(key = "feedback") { FeedbackEntry(onFeedback) }
-                when {
-                    state.items.isEmpty() && state.loading -> item(key = "loading") {
-                        LoadingState("正在加载帖子…", Modifier.fillMaxWidth().padding(vertical = 48.dp))
-                    }
-                    state.items.isEmpty() && state.loadError -> item(key = "error") {
-                        ErrorState("帖子加载失败，检查网络后重试", onRetry = onRefresh, modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp))
-                    }
-                    state.items.isEmpty() -> item(key = "empty") {
-                        val filtering = state.filter != null || state.author != null || state.stateFilter != DiscussionStateFilter.OPEN
-                        EmptyState(
-                            if (filtering) "没有符合条件的帖子" else "还没有帖子",
-                            if (filtering) "换个筛选条件试试" else "点右下角的 + 发第一帖",
-                            Icons.Outlined.Forum, Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        // 改过默认筛选时亮一个小点，免得忘了自己筛过
+                        if (customized) Box(
+                            Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp).size(7.dp)
+                                .background(MiuixTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape),
                         )
                     }
+                    CommunityBarAction(Icons.Outlined.Edit, "发帖", onClick = onCreate)
+                    CommunityBarAction(Icons.Outlined.AccountCircle, "GitHub 账号", onClick = onAccount)
                 }
-                items(state.items, key = { it.id }) { discussion ->
-                    DiscussionCard(discussion, onClick = { onOpen(discussion) }, modifier = Modifier.animateItem())
+            },
+        ) { top ->
+            Row(Modifier.fillMaxSize()) {
+                if (wide) {
+                    DiscussionSectionSidebar(
+                        sections.keys, state.sections, state.categoriesError, onSections, onRetryCategories,
+                        modifier = Modifier.width(196.dp).fillMaxHeight().padding(top = top),
+                    )
+                    VerticalDivider(modifier = Modifier.fillMaxHeight().padding(top = top))
                 }
-                if (state.items.isNotEmpty()) item(key = "footer") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        when {
-                            state.loading -> CircularProgressIndicator(size = 22.dp)
-                            state.loadError -> com.xjtu.toolbox.ui.components.TextLink(text = "加载失败，点这里重试", onClick = onLoadMore)
-                            state.nextCursor == null -> Text(
-                                "没有更多帖子了",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                AppPullToRefresh(
+                    isRefreshing = pulling && state.loading,
+                    onRefresh = { pulling = true; onRefresh() },
+                    scrollBehavior = LocalCommunityBarScroll.current,
+                    topPadding = top,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    com.xjtu.toolbox.ui.glass.ReportScrollPosition(listState)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().overScrollVertical(),
+                        contentPadding = tabContentPadding(PaddingValues(start = 12.dp, end = 12.dp, top = top + 8.dp, bottom = 96.dp)),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (chips.size > 1) item(key = "filters") {
+                            val names = chips.associate { it.id to it.name }
+                            AppChipTabRow(
+                                options = listOf("") + names.keys,
+                                selected = state.filter.orEmpty(),
+                                onSelect = { onFilter(it.ifEmpty { null }) },
+                                label = { names[it] ?: "全部" },
+                                bleed = 12.dp,
                             )
+                        }
+                        if (onFeedback != null) item(key = "feedback") { FeedbackEntry(onFeedback) }
+                        when {
+                            state.items.isEmpty() && state.loading -> item(key = "loading") {
+                                LoadingState("正在加载帖子…", Modifier.fillMaxWidth().padding(vertical = 48.dp))
+                            }
+                            state.items.isEmpty() && state.loadError -> item(key = "error") {
+                                ErrorState("帖子加载失败，检查网络后重试", onRetry = onRefresh, modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp))
+                            }
+                            state.items.isEmpty() -> item(key = "empty") {
+                                val filtering = state.sections.isNotEmpty() || state.filter != null || state.author != null || state.stateFilter != DiscussionStateFilter.OPEN
+                                EmptyState(
+                                    if (filtering) "没有符合条件的帖子" else "还没有帖子",
+                                    if (filtering) "换个筛选条件试试" else "点右下角的 + 发第一帖",
+                                    Icons.Outlined.Forum, Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                )
+                            }
+                        }
+                        items(state.items, key = { it.id }) { discussion ->
+                            DiscussionCard(discussion, onClick = { onOpen(discussion) }, modifier = Modifier.animateItem())
+                        }
+                        if (state.items.isNotEmpty()) item(key = "footer") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                when {
+                                    state.loading -> CircularProgressIndicator(size = 22.dp)
+                                    state.loadError -> com.xjtu.toolbox.ui.components.TextLink(text = "加载失败，点这里重试", onClick = onLoadMore)
+                                    state.nextCursor == null -> Text(
+                                        "没有更多帖子了",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -291,9 +311,6 @@ val COMMUNITY_ORANGE = Color(0xFFBC4C00)
 /** 宿主提供的诊断信息（App 版本、机型、系统）；null = 这一端不提供，发帖页不出现相关入口（#463）。 */
 val LocalCommunityDiagnostics = androidx.compose.runtime.staticCompositionLocalOf<(() -> String)?> { null }
 
-/** 发这两类帖子时提示附诊断信息。 */
-private val DIAGNOSTIC_CATEGORIES = setOf("功能建议", "求助与反馈")
-
 private const val DIAGNOSTICS_HEADER = "> ### 诊断信息"
 
 internal fun hasDiagnostics(body: String): Boolean = body.lines().any { it.trim() == DIAGNOSTICS_HEADER }
@@ -332,7 +349,7 @@ fun DiscussionComposer(
     // 反馈类分类可附诊断信息（#463）；宿主没提供（桌面 / 网页）就不出现
     val diagnosticsSource = LocalCommunityDiagnostics.current
     val diagnostics = diagnosticsSource?.takeIf {
-        postable.firstOrNull { c -> c.id == state.categoryId }?.name in DIAGNOSTIC_CATEGORIES
+        state.categoryId in DiscussionSection.FEEDBACK.categoryIds && postable.any { c -> c.id == state.categoryId }
     }
     var askDiagnostics by remember { mutableStateOf(false) }
     // 「确定」后先把诊断信息写进正文，等正文更新到 state 里再发，免得发出去的还是旧正文

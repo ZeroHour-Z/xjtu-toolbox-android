@@ -81,6 +81,8 @@ internal fun ChatPanel(
     host: AgentHost,
     /** 系统相册挑图（`:app` 实现；没有相册的端那一档不画，见 [AgentCapability.IMAGE_INPUT]）。 */
     imagePicker: AgentImagePicker,
+    /** 语音输入（`:app` 实现）；null = 不画麦克风，见 [AgentCapability.VOICE_INPUT]。 */
+    voiceInput: AgentVoiceInput? = null,
     /** 「这一端的屁岱比手机朴素在哪」那段话（见 [AgentHost.gapNote]）：给文案就画在对话最上面，默认不画。 */
     gapNote: String? = null,
     padding: PaddingValues,
@@ -113,6 +115,9 @@ internal fun ChatPanel(
     }
     var editingLast by rememberSaveable { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
+    // open_page 工具要跳的页
+    val navigate by rememberUpdatedState(onNavigate)
+    LaunchedEffect(Unit) { AgentNavigator.collect { navigate(it) } }
 
     // ── 图片附件 ──
     //
@@ -127,6 +132,17 @@ internal fun ChatPanel(
     }
     LaunchedEffect(visionEnabled) {
         if (!visionEnabled && attachments.isNotEmpty()) attachments = emptyList()
+    }
+    // 小岱球带来的页面截图：放进待发图片，用户看得到、能删；换页或叉掉页面上下文时清掉上一次自动带的截图，免得旧图残留
+    var autoPageShots by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(vm.draftContext, visionEnabled) {
+        val shots = if (visionEnabled) vm.draftContext?.images.orEmpty() else emptyList()
+        if (autoPageShots != shots) {
+            attachments = ((attachments - autoPageShots.toSet()) + shots)
+                .distinct()
+                .take(AgentVision.MAX_IMAGES_PER_MESSAGE)
+            autoPageShots = shots
+        }
     }
 
     fun send() {
@@ -147,10 +163,12 @@ internal fun ChatPanel(
             vm.sendMessage(
                 text,
                 config,
-                llmAnnex = context?.snapshot?.let(AgentAnnex::snapshot),
+                llmAnnex = context?.let(AgentAnnex::of),
                 images = images,
                 contextLabel = context?.label,
             )
+            // 带着某一页发出的：记下这页对应这段对话，1 小时内在这页再叫小岱就接着聊
+            if (context?.fromPage == true) AgentPageSessions.remember(context.label, vm.currentSessionId)
         }
     }
 
@@ -270,10 +288,10 @@ internal fun ChatPanel(
                 ) {
             // 这一端的屁岱缺什么，放在对话最前面
             if (gapNote != null) {
-                item(key = "host-gap") { com.xjtu.toolbox.ui.components.GapNote(gapNote) }
+                item(key = "host-gap", contentType = "host-gap") { com.xjtu.toolbox.ui.components.GapNote(gapNote) }
             }
             if (messages.isEmpty()) {
-                item(key = "welcome") {
+                item(key = "welcome", contentType = "welcome") {
                     AgentWelcome(
                         host = host,
                         hero = hero,
@@ -287,7 +305,16 @@ internal fun ChatPanel(
                     )
                 }
             }
-            items(chatRows, key = { it.key }) { row ->
+            items(
+                chatRows,
+                key = { it.key },
+                contentType = {
+                    when (it) {
+                        is AgentRow.User -> "user"
+                        is AgentRow.Assistant -> "assistant"
+                    }
+                },
+            ) { row ->
                 when (row) {
                     is AgentRow.User -> MessageBubble(
                         msg = row.msg,
@@ -409,6 +436,8 @@ internal fun ChatPanel(
             )
         }
         val composerHint = remember { COMPOSER_HINTS.random() }
+        // 识别走 DeepSeek，没有 Key 就不给麦克风
+        val voice = voiceInput?.takeIf { AgentCapability.VOICE_INPUT in host.honored && config.deepSeekToolKey.isNotBlank() }
         // 推送记录只收小岱推来的消息，不在这里对话：换成一行说明和开新对话的入口
         if (vm.currentSessionId == AgentPushFocus.SESSION_ID) {
             PushLogFooter(bottomReserve = bottomReserve, onNewChat = { vm.newSession() })
@@ -438,6 +467,16 @@ internal fun ChatPanel(
             },
             pageBackdrop = if (glass) couiChatBackdrop else null,
             onOpenShared = if (sharedMaterials != null) ({ showSharedMaterials = true }) else null,
+            voicePhase = voice?.phase,
+            onVoiceStart = {
+                keyboard?.hide()
+                // 松手识别完直接发出去；输入框里已经打了字的，接在后面一起发
+                voice?.begin(config.deepSeekToolKey) { text ->
+                    input = if (input.isBlank()) text else "${input.trimEnd()} $text"
+                    send()
+                }
+            },
+            onVoiceEnd = { cancel -> voice?.end(cancel) },
         )
         }
     }
@@ -762,11 +801,8 @@ private fun MessageBubble(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp))
-                            // 浅色模式纯白，跟浅灰页底拉开；深色模式用卡片底色
-                            .background(
-                                if (com.xjtu.toolbox.ui.theme.LocalIsDarkTheme.current) MiuixTheme.colorScheme.surfaceVariant
-                                else androidx.compose.ui.graphics.Color.White
-                            )
+                            // 统一使用 AppCardColor，与页面其余卡片保持同一层级
+                            .background(com.xjtu.toolbox.ui.components.AppCardColor)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         if (showThinking) {

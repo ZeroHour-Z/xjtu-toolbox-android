@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.xjtu.toolbox.auth.AccountType
 import com.xjtu.toolbox.nav.AppRoute
 import com.xjtu.toolbox.settings.SettingsStore
 import com.xjtu.toolbox.shell.AppShell
@@ -26,6 +27,7 @@ import com.xjtu.toolbox.ui.LocalIsWideLayout
 import com.xjtu.toolbox.ui.calculateIsWideLayout
 import com.xjtu.toolbox.ui.glass.glassNavStyle
 import com.xjtu.toolbox.ui.theme.XJTUToolBoxTheme
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -72,13 +74,15 @@ class DesktopShellRailJvmTest {
         height: Int,
         glass: Boolean = false,
         onSelect: (ShellTab) -> Unit = {},
+        target: ShellTarget = ShellTarget.App(AppRoute.Main),
+        pageContent: @Composable () -> Unit = { Box(Modifier.fillMaxSize()) { Text("当前页") } },
     ): ImageComposeScene =
         renderScene(width, height) {
             CompositionLocalProvider(LocalIsWideLayout provides calculateIsWideLayout()) {
                 AppShell(
                     nav = ShellNavState(
                         tabs = desktopTabs(),
-                        target = ShellTarget.App(AppRoute.Main),
+                        target = target,
                         onSelect = onSelect,
                     ),
                     pageHost = ShellPageHost.CURRENT_ONLY,
@@ -86,7 +90,7 @@ class DesktopShellRailJvmTest {
                     glassStyle = glass,
                     bottomInset = 0.dp,
                     contentWindowInsets = WindowInsets(0),
-                    page = { _, _ -> Box(Modifier.fillMaxSize()) { Text("当前页") } },
+                    page = { _, _ -> pageContent() },
                 )
             }
         }
@@ -150,16 +154,16 @@ class DesktopShellRailJvmTest {
     }
 
     @Test
-    fun `侧栏里点「游戏」那一格，回调拿到的就是游戏页`() {
+    fun `侧栏里点「学辅」那一格，回调拿到的是学辅资料页`() {
         var picked: ShellTarget? = null
         val scene = shellScene(width = 900, height = 900, onSelect = { picked = it.target })
         try {
             scene.render(0L)
             val owner = assertNotNull(scene.semanticsOwners.firstOrNull(), "读不到语义树")
-            val games = assertNotNull(nodesOf(owner).clickable("游戏"), "侧栏里找不到「游戏」那一格")
-            val action = assertNotNull(games.config.getOrNull(SemanticsActions.OnClick), "「游戏」那一格不可点")
-            assertEquals(true, action.action?.invoke(), "「游戏」那一格的点击没被处理")
-            assertEquals(ShellTarget.App(AppRoute.Games), picked, "点了「游戏」却没回游戏页（这一格接错页了）")
+            val services = assertNotNull(nodesOf(owner).clickable("学辅"), "侧栏里找不到「学辅」那一格")
+            val action = assertNotNull(services.config.getOrNull(SemanticsActions.OnClick), "「学辅」那一格不可点")
+            assertEquals(true, action.action?.invoke(), "「学辅」那一格的点击没被处理")
+            assertEquals(DesktopTarget.App(AppRoute.Zyxf), picked?.toDesktop())
         } finally {
             scene.close()
         }

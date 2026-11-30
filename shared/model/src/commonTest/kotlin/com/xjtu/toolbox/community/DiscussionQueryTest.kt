@@ -7,15 +7,15 @@ import kotlin.test.assertTrue
 
 class DiscussionQueryTest {
     private val general = GithubDiscussionCategory("c1", "综合讨论", false, "general")
-    private val notice = GithubDiscussionCategory("c2", "Announcements", false, ANNOUNCEMENT_SLUG)
+    private val notice = GithubDiscussionCategory(ANNOUNCEMENT_CATEGORY_ID, "通知公告", false, "通知公告")
 
     @Test
     fun searchTextCombinesStateAuthorCategoryAndSort() {
         val text = discussionSearchText(
             "o", "r",
-            DiscussionQuery(categoryName = "综合\"讨论", state = DiscussionStateFilter.CLOSED, sort = DiscussionSort.CREATED, author = "@a b-1"),
+            DiscussionQuery(categoryNames = listOf("综合\"讨论", "闲聊"), state = DiscussionStateFilter.CLOSED, sort = DiscussionSort.CREATED, author = "@a b-1"),
         )
-        assertEquals("repo:o/r is:discussion is:closed author:ab-1 category:\"综合讨论\" sort:created-desc", text)
+        assertEquals("repo:o/r is:discussion is:closed author:ab-1 category:\"综合讨论\" category:\"闲聊\" sort:created-desc", text)
     }
 
     @Test

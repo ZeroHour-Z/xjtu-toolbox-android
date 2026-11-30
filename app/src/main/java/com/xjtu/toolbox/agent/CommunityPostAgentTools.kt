@@ -28,10 +28,9 @@ object CommunityPostAgentTools : AgentTools {
             repo.categories(CommunityRepo.OWNER, CommunityRepo.NAME).getOrElse { return "error: 读不到社区板块：${it.message.orEmpty()}" },
             page.viewerPermission,
         )
-        val category = categories.firstOrNull { it.name == post.category }
-            ?: categories.firstOrNull { it.name == AgentPostCard.DEFAULT_CATEGORY }
-            ?: categories.firstOrNull()
-            ?: return "error: 社区没有可发帖的板块"
+        // 用户核对的是这个板块：找不到就报错，不悄悄换到别处公开发出
+        val category = categories.firstOrNull { it.id == AgentPostCard.categoryId(post.category) }
+            ?: return "error: 社区里找不到「${post.category}」板块，换一个板块再发"
         val created = repo.create(page.repositoryId, category.id, post.title, post.body + FOOTER)
             .getOrElse { return "error: 发帖失败：${it.message.orEmpty()}" }
         return "ok: #${created.number} ${created.url}"

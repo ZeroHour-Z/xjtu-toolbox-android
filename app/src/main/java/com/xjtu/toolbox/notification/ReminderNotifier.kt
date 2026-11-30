@@ -90,7 +90,7 @@ internal object ReminderNotifier {
         requestCode = RequestCodes.REMINDER_TODO,
         channel = AppNotificationChannels.CHANNEL_APP,
         icon = R.drawable.ic_notification_app,
-        title = "待办：$title",
+        title = title,
         text = detail,
         route = AppRoute.Inbox,
     )
@@ -110,13 +110,13 @@ internal object ReminderNotifier {
         extras = pushAt?.let { mapOf(com.xjtu.toolbox.agent.AgentPushFocus.EXTRA_PUSH_AT to it) }.orEmpty(),
     )
 
-    fun notifyExam(context: Context, courseName: String, label: String, detail: String): Boolean = post(
+    fun notifyExam(context: Context, title: String, detail: String): Boolean = post(
         context = context,
         id = ID_EXAM,
         requestCode = RequestCodes.REMINDER_EXAM,
         channel = AppNotificationChannels.CHANNEL_APP,
         icon = R.drawable.ic_notification_app,
-        title = "$courseName$label",
+        title = title,
         text = detail,
         route = AppRoute.Schedule,
     )
@@ -185,10 +185,8 @@ internal object ReminderNotifier {
         extras: Map<String, Long> = emptyMap(),
     ): Boolean {
         if (!canPost(context)) return false
-        val launch = Intent(context, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_LAUNCH_ROUTE, route.id)
+        val launch = MainActivity.internalLaunchIntent(context, route.id).apply {
             extras.forEach { (k, v) -> putExtra(k, v) }
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pending = PendingIntent.getActivity(
             context,

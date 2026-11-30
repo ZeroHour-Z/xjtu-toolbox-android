@@ -32,9 +32,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Mic
 import com.xjtu.toolbox.platform.decodeImageFull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,7 +74,22 @@ internal fun AgentComposer(
     /** 玻璃模式下的采样源：聊天内容那层 COUI 采样；null（经典风格 / 非 Android）时纯白/黑实底。 */
     pageBackdrop: com.xjtu.toolbox.ui.glass.CouiPageBackdrop? = null,
     onOpenShared: (() -> Unit)? = null,
+    /** 语音输入所处阶段；null = 这一端或这份配置没有语音输入，不画麦克风。 */
+    voicePhase: VoicePhase? = null,
+    /** 按住麦克风：开始录。 */
+    onVoiceStart: () -> Unit = {},
+    /** 松手：结束并识别；[cancel] 为真（上滑取消）丢掉这段。 */
+    onVoiceEnd: (cancel: Boolean) -> Unit = {},
 ) {
+    // 按住说话时手指滑进了取消区；点一下（没按住）时提示一下要按住
+    var voiceArmed by remember { mutableStateOf(false) }
+    var holdHint by remember { mutableStateOf(false) }
+    LaunchedEffect(holdHint) {
+        if (holdHint) {
+            kotlinx.coroutines.delay(1600)
+            holdHint = false
+        }
+    }
     // 只发图不打字是合理的（「这是什么」「帮我看看这张课表」）。
     val canSend = (input.isNotBlank() || attachments.isNotEmpty()) && !contextExhausted
     val actionEnabled = isLoading || canSend
@@ -128,14 +149,15 @@ internal fun AgentComposer(
                 attachments.forEach { path ->
                     Box {
                         AttachmentThumb(path, host)
+                        // 移除角标画 18dp，可点区域 32dp（缩略图不大，再大会盖住整张图）
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(3.dp)
-                                .size(18.dp)
+                                .size(32.dp)
+                                .clickable { onRemoveAttachment(path) }
+                                .padding(start = 11.dp, bottom = 11.dp, top = 3.dp, end = 3.dp)
                                 .clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-                                .clickable { onRemoveAttachment(path) },
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -163,18 +185,19 @@ internal fun AgentComposer(
             Modifier
                 .fillMaxWidth()
                 .border(1.dp, borderColor, RoundedCornerShape(24.dp))
-                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                // 按钮可点区域 44dp、圆钮仍画 36dp（#623）：多出的 4dp 从这里的内边距里扣，输入栏高度不变
+                .padding(2.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             onOpenShared?.let { open ->
-                IconButton(onClick = open, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = open, modifier = Modifier.size(ComposerTouchTarget)) {
                     Icon(Icons.Default.Inbox, "分享材料", modifier = Modifier.size(20.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
             }
             if (visionEnabled) {
                 Box(
                     Modifier
-                        .size(36.dp)
+                        .size(ComposerTouchTarget)
                         .clip(CircleShape)
                         .clickable(
                             enabled = !contextExhausted &&
@@ -194,14 +217,14 @@ internal fun AgentComposer(
                     )
                 }
             } else {
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(14.dp))
             }
             Box(
                 Modifier
                     .weight(1f)
-                    // 单行时和右侧 36dp 发送圆对齐；多行时自然往上长。
-                    .defaultMinSize(minHeight = 36.dp)
-                    .padding(end = 8.dp),
+                    // 单行时和右侧 44dp 按钮热区对齐；多行时自然往上长。
+                    .defaultMinSize(minHeight = ComposerTouchTarget)
+                    .padding(end = 4.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 BasicTextField(
@@ -222,23 +245,52 @@ internal fun AgentComposer(
                 )
                 if (input.isEmpty()) {
                     Text(
-                        if (contextExhausted) "这轮对话满了，新建一个吧" else placeholder,
+                        when {
+                            contextExhausted -> "这轮对话满了，新建一个吧"
+                            voicePhase == VoicePhase.RECORDING && voiceArmed -> "松手取消"
+                            voicePhase == VoicePhase.RECORDING -> "正在听，松手发送，上滑取消"
+                            voicePhase == VoicePhase.TRANSCRIBING -> "正在识别…"
+                            holdHint -> "按住麦克风说话"
+                            else -> placeholder
+                        },
                         style = MiuixTheme.textStyles.body1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = if (voicePhase == VoicePhase.RECORDING && voiceArmed) MiuixTheme.colorScheme.error
+                        else if (voicePhase == VoicePhase.RECORDING) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (isLoading && canSend) IconButton(onClick = onStop, modifier = Modifier.size(32.dp)) {
+            if (voicePhase != null) {
+                HoldToTalkMic(
+                    phase = voicePhase,
+                    armed = voiceArmed,
+                    enabled = !contextExhausted && voicePhase != VoicePhase.TRANSCRIBING,
+                    onTap = { holdHint = true },
+                    onStart = {
+                        voiceArmed = false
+                        onVoiceStart()
+                    },
+                    onMove = { voiceArmed = it },
+                    onEnd = {
+                        onVoiceEnd(voiceArmed)
+                        voiceArmed = false
+                    },
+                )
+            }
+            if (isLoading && canSend) IconButton(onClick = onStop, modifier = Modifier.size(ComposerTouchTarget)) {
                 Icon(Icons.Default.Stop, contentDescription = "停止生成", modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
             Box(
                 Modifier
-                    .size(36.dp)
+                    .size(ComposerTouchTarget)
                     .clip(CircleShape)
-                    .background(sendBg)
                     .clickable(enabled = actionEnabled) { if (canSend) onSend() else if (isLoading) onStop() },
+                contentAlignment = Alignment.Center,
+            ) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(sendBg),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -248,6 +300,7 @@ internal fun AgentComposer(
                     else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.size(18.dp),
                 )
+            }
             }
         }
         }
@@ -327,3 +380,100 @@ internal fun PushLogFooter(bottomReserve: Dp, onNewChat: () -> Unit) {
         )
     }
 }
+
+/**
+ * 按住说话的麦克风：长按开始录，松手结束，按着往上滑过 60dp 进入「松手取消」。点一下只提示要按住。
+ * 录音时圆钮放大、主色底，滑进取消区变红。
+ */
+@Composable
+private fun HoldToTalkMic(
+    phase: VoicePhase,
+    armed: Boolean,
+    enabled: Boolean,
+    onTap: () -> Unit,
+    onStart: () -> Unit,
+    onMove: (armed: Boolean) -> Unit,
+    onEnd: () -> Unit,
+) {
+    val recording = phase == VoicePhase.RECORDING
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val accent = if (armed) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary
+    val bg by animateColorAsState(if (recording) accent else androidx.compose.ui.graphics.Color.Transparent, tween(160), label = "micBg")
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if (recording) 1.22f else 1f,
+        androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "micScale",
+    )
+    val tap by rememberUpdatedState(onTap)
+    val start by rememberUpdatedState(onStart)
+    val move by rememberUpdatedState(onMove)
+    val end by rememberUpdatedState(onEnd)
+    Box(
+        Modifier
+            .size(ComposerTouchTarget)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                val cancelPx = 60.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    var finished = false
+                    var up: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        up = waitForUpOrCancellation()
+                        finished = true
+                    }
+                    if (finished) {
+                        up?.let { it.consume(); tap() }
+                        return@awaitEachGesture
+                    }
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    start()
+                    var nowArmed = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val armedHere = down.position.y - change.position.y > cancelPx
+                        if (armedHere != nowArmed) {
+                            nowArmed = armedHere
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            move(armedHere)
+                        }
+                        change.consume()
+                    }
+                    end()
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+    // 热区 44dp，圆钮按 36dp 画（#623）
+    Box(
+        Modifier
+            .size(36.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (phase == VoicePhase.TRANSCRIBING) {
+            CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+        } else {
+            Icon(
+                Icons.Default.Mic,
+                contentDescription = "按住说话",
+                tint = if (recording) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+    }
+}
+
+/** 输入栏按钮的可点区域（#623）。圆钮本身仍按 36dp 画。 */
+private val ComposerTouchTarget = 44.dp

@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import com.xjtu.toolbox.ui.components.AppCardColor
+import com.xjtu.toolbox.ui.components.appCardShadow
 import com.xjtu.toolbox.ui.components.AppChipTabRow
 import com.xjtu.toolbox.ui.components.AppMultiChipTabRow
 import com.xjtu.toolbox.ui.components.AppSearchBar
@@ -184,6 +185,23 @@ fun JwappScoreScreen(
         else -> {
             val pair = termList.getOrNull(selectedTermIndex - 1)
             pair?.second?.ifBlank { pair.first }.orEmpty()
+        }
+    }
+    val pidaiView = androidx.compose.runtime.rememberUpdatedState(Triple(filterTermLabel, filteredScores, displayGpaInfo to selectedGpaInfo))
+    com.xjtu.toolbox.ui.components.ReportToPidai(
+        "成绩查询",
+        hint = "要我帮你看看绩点和拖后腿的课吗？",
+        orbBottomClearance = { if (gpaSelectMode && !vm.isLoading && vm.errorMessage == null) 88.dp else 0.dp },
+    ) {
+        val (term, scores, gpa) = pidaiView.value
+        if (scores.isEmpty()) return@ReportToPidai null
+        com.xjtu.toolbox.ui.components.pidaiSnapshot {
+            filter("学期", term)
+            filter("搜索", searchQuery)
+            filter("分组", selectedGroups.joinToString("、"))
+            gpa.first?.let { note("当前筛选：GPA ${it.gpa}，均分 ${it.averageScore}，${it.totalCredits} 学分，${it.courseCount} 门") }
+            gpa.second?.let { note("用户勾选的 ${selectedCourseIds.size} 门：GPA ${it.gpa}，${it.totalCredits} 学分") }
+            section("课程", scores, max = 40) { "${it.termCode}｜${it.courseName}｜${it.score}｜${it.coursePoint} 学分" }
         }
     }
     val groupedTerms = remember(filteredScores, termList, selectedTermIndex) {
@@ -312,9 +330,11 @@ fun JwappScoreScreen(
                     // 以前整页限宽 720 居中，平板横屏两边各空一大块。
                     AdaptiveRowGrid(
                         modifier = Modifier.fillMaxSize().overScrollVertical(),
-                    spacing = 10.dp,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = glassTop + 8.dp, bottom = 8.dp)
-                ) {
+                        spacing = 10.dp,
+                        contentPadding = com.xjtu.toolbox.ui.glass.tabContentPadding(
+                            PaddingValues(start = 16.dp, end = 16.dp, top = glassTop + 8.dp, bottom = 8.dp)
+                        ),
+                    ) {
                     // 整页依次登场：GPA 卡 → 筛选 → 成绩列表第一屏
                     fullLineItem {
                       Box(Modifier.enterOnce(0)) {
@@ -387,11 +407,16 @@ fun JwappScoreScreen(
                                 )
                             }
                             if (allCategories.isNotEmpty() && gpaSelectMode) {
-                                Text(
-                                    "筛选后可用右上角全选",
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.padding(top = 6.dp)
+                                // 直接给按钮，不再提示「去右上角全选」
+                                val filteredIds = filteredScores.map { it.id }.toSet()
+                                val allPicked = filteredIds.isNotEmpty() && filteredIds.all { it in selectedCourseIds }
+                                com.xjtu.toolbox.ui.components.TextLink(
+                                    text = if (allPicked) "取消选中这 ${filteredIds.size} 门" else "选中筛出的 ${filteredIds.size} 门",
+                                    onClick = {
+                                        selectedCourseIds = if (allPicked) selectedCourseIds - filteredIds else selectedCourseIds + filteredIds
+                                    },
+                                    enabled = filteredIds.isNotEmpty(),
+                                    modifier = Modifier.padding(top = 2.dp).offset(x = (-10).dp),
                                 )
                             }
                             if (vm.reportHint != null) {
@@ -492,10 +517,85 @@ fun JwappScoreScreen(
                         }
                     }
 
-                    fullLineItem { Spacer(Modifier.height(16.dp)) }
+                    // 选课模式下底部有悬浮条，末尾多留出它的高度，最后一门课不被挡住
+                    fullLineItem { Spacer(Modifier.height(if (gpaSelectMode) 104.dp else 16.dp)) }
                 }
                 }
             }
+        }
+
+        // 选课算 GPA 的结果放底部悬浮条：往下勾的时候一直看得见，勾一门更新一次（#546）
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            GpaSelectionBar(
+                visible = gpaSelectMode && !vm.isLoading && vm.errorMessage == null,
+                gpaInfo = selectedGpaInfo,
+                courses = selectedCourseIds.size,
+                credits = allTermScores.flatMap { it.scoreList }.filter { it.id in selectedCourseIds }.sumOf { it.coursePoint },
+                precision = gpaPrecision,
+                onPrecisionToggle = { gpaPrecision = if (gpaPrecision >= 4) 2 else gpaPrecision + 1 },
+            )
+        }
+    }
+}
+
+/** 选课算 GPA 的底部悬浮条：左边已选门数与学分，右边均分与 GPA；点一下切换小数位，与上面 GPA 卡一致。 */
+@Composable
+private fun GpaSelectionBar(
+    visible: Boolean,
+    gpaInfo: GpaInfo?,
+    courses: Int,
+    credits: Double,
+    precision: Int,
+    onPrecisionToggle: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = androidx.compose.animation.slideInVertically { it } + fadeIn(),
+        exit = androidx.compose.animation.slideOutVertically { it } + fadeOut(),
+    ) {
+        val accent = gpaSelectAccent()
+        val shape = RoundedCornerShape(22.dp)
+        val textColor = MiuixTheme.colorScheme.onSurface
+        Row(
+            Modifier
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp + LocalTabBottomPadding.current)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .appCardShadow(shape, strong = true)
+                .clip(shape)
+                .background(androidx.compose.ui.graphics.lerp(MiuixTheme.colorScheme.surfaceVariant, accent, 0.18f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = SinkFeedback(),
+                    onClick = onPrecisionToggle,
+                )
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("已选 $courses 门", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold, color = textColor)
+                Text(
+                    "${formatFixed(credits.toFloat(), 1)} 学分",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            GpaStatColumn(
+                value = gpaInfo?.averageScore?.takeIf { it > 0 },
+                format = { formatFixed(it, precision) },
+                label = "均分",
+                textColor = textColor,
+                modifier = Modifier.widthIn(min = 64.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            GpaStatColumn(
+                value = gpaInfo?.gpa,
+                format = { formatFixed(it, precision) },
+                label = "GPA",
+                textColor = textColor,
+                modifier = Modifier.widthIn(min = 64.dp),
+            )
         }
     }
 }
@@ -511,9 +611,10 @@ fun GpaCard(
     extraContent: @Composable ColumnScope.() -> Unit = {},
 ) {
     val selectAccent = gpaSelectAccent()
+    val cardBase = com.xjtu.toolbox.ui.components.AppCardColor
     val containerColor by androidx.compose.animation.animateColorAsState(
-        if (isSelectMode) androidx.compose.ui.graphics.lerp(MiuixTheme.colorScheme.surfaceVariant, selectAccent, 0.18f)
-        else MiuixTheme.colorScheme.surfaceVariant,
+        if (isSelectMode) androidx.compose.ui.graphics.lerp(cardBase, selectAccent, 0.18f)
+        else cardBase,
         animationSpec = tween(260),
         label = "gpaCardBg"
     )
@@ -635,7 +736,9 @@ private fun GpaStatColumn(
             fontWeight = FontWeight.Bold,
             color = textColor,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            // 三列平分一行，字号放大后长数字会顶出格子，末尾给省略号而不是硬切（#622）
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(2.dp))
         Text(
@@ -643,6 +746,7 @@ private fun GpaStatColumn(
             style = MiuixTheme.textStyles.footnote1,
             color = textColor.copy(alpha = 0.5f),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             letterSpacing = 0.5.sp
         )
     }
@@ -1013,7 +1117,7 @@ fun GpaModeBreakdown(
             modifier = Modifier.fillMaxWidth(),
             onClick = { expanded = !expanded },
             pressFeedbackType = PressFeedbackType.Sink,
-            colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.surfaceVariant)
+            colors = CardDefaults.defaultColors(color = com.xjtu.toolbox.ui.components.AppCardColor)
         ) { body() }
     }
 }

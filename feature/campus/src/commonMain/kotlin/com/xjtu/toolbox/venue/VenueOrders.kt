@@ -44,6 +44,7 @@ import com.xjtu.toolbox.ui.glass.CouiTopBarScrollBehavior
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import com.xjtu.toolbox.ui.components.TextLink
+import com.xjtu.toolbox.ui.theme.SemanticColors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -96,17 +97,8 @@ fun VenueOrdersContent(
 
         else -> {
             val gridState = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState()
-            // 新单插到最前面时，列表默认按 key 守住原来那张卡：人在顶上也会被悄悄往下挪一格，
-            // 新单藏在顶栏上面，顶栏的折叠跟着这一挪乱跳。原本就在顶上就留在顶上（新单露出来）；
-            // 已经往下翻了就照旧守住正在看的那张。requestScrollToItem 和数据变化在同一次测量里生效，不会先跳再回。
-            val firstOrderId = orders.firstOrNull()?.orderId
-            var shownFirstId by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(firstOrderId) }
-            if (firstOrderId != shownFirstId) {
-                if (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0) {
-                    gridState.requestScrollToItem(0)
-                }
-                shownFirstId = firstOrderId
-            }
+            // 新单、刷新失败条都插在最前面
+            com.xjtu.toolbox.ui.components.KeepTopOnInsert(gridState, (error != null) to orders.firstOrNull()?.orderId)
             // 宽屏订单卡分两三列（见 AdaptiveCardGrid）
             AdaptiveCardGrid(
                 state = gridState,
@@ -189,12 +181,14 @@ private fun OrderCard(
     canPay: Boolean,
     canCancel: Boolean,
 ) {
-    val statusColor = when (order.status) {
-        0 -> Color(0xFFE27818)
-        1 -> Color(0xFF2E8B57)
-        2 -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val colors = SemanticColors.current
+    val statusColors = when (order.status) {
+        0 -> colors.warning
+        1 -> colors.success
+        else -> null
     }
+    val statusColor = statusColors?.foreground ?: MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val statusContainer = statusColors?.container ?: statusColor.copy(alpha = 0.12f)
 
     Card(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onDetail),
@@ -223,7 +217,7 @@ private fun OrderCard(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(statusColor.copy(alpha = 0.12f))
+                        .background(statusContainer)
                         .padding(horizontal = 9.dp, vertical = 3.dp),
                 )
             }
@@ -279,7 +273,7 @@ private fun OrderCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
                     val cs = MiuixTheme.colorScheme
-                    if (cancel) OrderAction("取消订单", cs.error.copy(alpha = 0.10f), cs.error, onCancel)
+                    if (cancel) OrderAction("取消订单", colors.danger.container, colors.danger.foreground, onCancel)
                     if (pay) OrderAction("去支付", cs.primary, cs.onPrimary, onPay)
                 }
             }

@@ -97,10 +97,10 @@ import com.xjtu.toolbox.jwapp.appJwappScoreCache
 import com.xjtu.toolbox.library.AppLibrarySource
 import com.xjtu.toolbox.library.LibraryScreen
 import com.xjtu.toolbox.library.LibraryStatus
-import com.xjtu.toolbox.lms.AppLmsCache
 import com.xjtu.toolbox.lms.AppLmsSink
 import com.xjtu.toolbox.lms.AppLmsSource
 import com.xjtu.toolbox.lms.LmsScreen
+import com.xjtu.toolbox.lms.StoreLmsCache
 import com.xjtu.toolbox.main.AgentRoutePage
 import com.xjtu.toolbox.main.AppRouter
 import com.xjtu.toolbox.main.ScheduleRoutePage
@@ -164,7 +164,7 @@ fun isStandaloneHostable(route: AppRoute): Boolean = when (route) {
 
 /** [appPageEntries] 里以 data object 形式注册过的页面（带参数的上面单独判断）。 */
 private val standaloneHostedRoutes: Set<AppRoute> = setOf(
-    AppRoute.EmptyRoom, AppRoute.Notification, AppRoute.Attendance, AppRoute.Judge, AppRoute.SsActivity, AppRoute.TermReport,
+    AppRoute.EmptyRoom, AppRoute.Notification, AppRoute.Attendance, AppRoute.Judge, AppRoute.SsActivity, AppRoute.TermReport, AppRoute.SuperApp,
     AppRoute.JwappScore, AppRoute.Library, AppRoute.CampusCard, AppRoute.Coupon,
     AppRoute.Transcript, AppRoute.Venue, AppRoute.DownloadManager, AppRoute.Jiaocai,
     AppRoute.Jiaocai1, AppRoute.SchoolCourse, AppRoute.SchoolCalendar, AppRoute.YellowPage, AppRoute.CampusBus, AppRoute.DegreeProgress,
@@ -387,7 +387,22 @@ fun NavEntryBuilder.appPageEntries(
         }
         page<AppRoute.SsActivity>(transition = expand(AppRoute.SsActivity::class)) {
             WithSite(com.xjtu.toolbox.auth.SsSession.SITE_KEY) {
-                com.xjtu.toolbox.ss.SsActivityScreen(site = it, onBack = back, onOpenWeb = { url -> router.open(AppRoute.Browser(url)) })
+                val locationContext = androidx.compose.ui.platform.LocalContext.current
+                com.xjtu.toolbox.ss.SsActivityScreen(
+                    site = it,
+                    onBack = back,
+                    onOpenWeb = { url -> router.open(AppRoute.Browser(url)) },
+                    locate = { com.xjtu.toolbox.agent.AgentLocation.current(locationContext) },
+                )
+            }
+        }
+        page<AppRoute.SuperApp>(transition = expand(AppRoute.SuperApp::class)) {
+            WithSite(com.xjtu.toolbox.auth.YwtbSession.SITE_KEY) {
+                com.xjtu.toolbox.superapp.SuperAppScreen(
+                    site = it,
+                    onBack = back,
+                    onOpen = { url -> router.open(AppRoute.Browser(url, bare = true)) },
+                )
             }
         }
         page<AppRoute.Library>(transition = expand(AppRoute.Library::class)) {
@@ -409,18 +424,33 @@ fun NavEntryBuilder.appPageEntries(
                             site.ensureLogin(creds.first, creds.second, force = true, userInitiated = true)
                         }
                     },
-                    landscapeLock = { landscape ->
+                    orientationControl = { mode ->
                         val activity = LocalActivity.current
-                        DisposableEffect(landscape) {
-                            val prev = activity?.requestedOrientation
-                            if (landscape) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            onDispose { if (prev != null) activity?.requestedOrientation = prev }
+                        // 记录进入图书馆页前 Activity 的方向（手机默认为 PORTRAIT，平板为 UNSPECIFIED），
+                        // 离开页面或切回 Default 时精准恢复，避免不同 mode 切换期间把 prev 覆盖成中间态。
+                        val savedOrientation = remember(activity) { activity?.requestedOrientation }
+                        DisposableEffect(activity, mode) {
+                            if (activity != null) {
+                                val target = when (mode) {
+                                    com.xjtu.toolbox.library.PlanOrientation.Default -> savedOrientation
+                                    com.xjtu.toolbox.library.PlanOrientation.Auto -> ActivityInfo.SCREEN_ORIENTATION_USER
+                                    com.xjtu.toolbox.library.PlanOrientation.ForceLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    com.xjtu.toolbox.library.PlanOrientation.ForcePortrait -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                }
+                                if (target != null && activity.requestedOrientation != target) {
+                                    activity.requestedOrientation = target
+                                }
+                            }
+                            onDispose {}
+                        }
+                        DisposableEffect(activity) {
+                            onDispose {
+                                if (activity != null && savedOrientation != null && activity.requestedOrientation != savedOrientation) {
+                                    activity.requestedOrientation = savedOrientation
+                                }
+                            }
                         }
                     },
-                    fullscreenDialogProperties = DialogProperties(
-                        usePlatformDefaultWidth = false,
-                        decorFitsSystemWindows = false,
-                    ),
                     showFirstUseHint = !hintPrefs.getBoolean("library_hint_shown", false),
                     onFirstUseHintRead = { hintPrefs.edit().putBoolean("library_hint_shown", true).apply() },
                 )
@@ -537,7 +567,9 @@ fun NavEntryBuilder.appPageEntries(
                     onBack = back,
                     initialCourseId = route.courseId,
                     initialActivityId = route.activityId,
-                    cacheStore = remember(accountId) { AppLmsCache(lmsContext, accountId.ifEmpty { null }) },
+                    cacheStore = remember(accountId) {
+                        StoreLmsCache(com.xjtu.toolbox.data.DataCache(lmsContext, accountId.ifEmpty { null }), Dispatchers.IO)
+                    },
                     showFirstUseHint = !hintPrefs.getBoolean("lms_hint_shown", false),
                     onFirstUseHintRead = { hintPrefs.edit().putBoolean("lms_hint_shown", true).apply() },
                     videoPlayer = AndroidVideoPlayerHost,
@@ -673,6 +705,41 @@ fun NavEntryBuilder.appPageEntries(
                 )
             }
         }
+        // 插件管理：列表和详情是两个路由类型，各占一层返回栈
+        page<AppRoute.Plugins>(transition = expand(AppRoute.Plugins::class)) {
+            com.xjtu.toolbox.plugin.PluginsPage(
+                onBack = back,
+                onOpenDetail = { id -> router.open(AppRoute.PluginDetail(id)) },
+            )
+        }
+        // web 插件：内置浏览器（可选 WebVPN）
+        page<AppRoute.PluginWeb>(transition = expand(AppRoute.PluginWeb::class)) { web ->
+            com.xjtu.toolbox.plugin.PluginWebScreen(
+                pluginId = web.pluginId,
+                loginState = loginState,
+                onBack = back,
+            )
+        }
+        page<AppRoute.PluginTools>(transition = expand(AppRoute.PluginTools::class)) { tools ->
+            com.xjtu.toolbox.plugin.PluginToolsScreen(
+                pluginId = tools.pluginId,
+                onBack = back,
+            )
+        }
+        page<AppRoute.PluginDetail>(transition = expand(AppRoute.PluginDetail::class)) { detail ->
+            com.xjtu.toolbox.plugin.PluginDetailScreen(
+                pluginId = detail.pluginId,
+                onBack = back,
+            )
+        }
+        // 插件自己的一级公开页：和普通页面一样进返回栈、能深链、能断言来源
+        page<AppRoute.Plugin>(transition = expand(AppRoute.Plugin::class)) { plugin ->
+            com.xjtu.toolbox.plugin.PluginPageScreen(
+                pluginId = plugin.pluginId,
+                pageId = plugin.page,
+                onBack = back,
+            )
+        }
         // WebView 常有横向滚动，关掉页内侧滑返回
         page<AppRoute.Browser>(
             transition = expand(AppRoute.Browser::class),
@@ -681,17 +748,18 @@ fun NavEntryBuilder.appPageEntries(
             val url = browser.url
             val host = remember(url) { runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() }
             val destinationHost = remember(browser.then) { runCatching { Uri.parse(browser.then).host?.lowercase() }.getOrNull() }
+            // bare：一个 cookie 都不注入，网页自己走统一认证；WebView 里原有的 cookie 与 UA 照旧，不清不改
             BrowserScreen(
                 initialUrl = url,
                 thenUrl = browser.then,
-                site = loginState.sessionManager?.getSiteOrNull(siteKeyForHost(destinationHost ?: host.orEmpty()))
+                site = if (browser.bare) null else loginState.sessionManager?.getSiteOrNull(siteKeyForHost(destinationHost ?: host.orEmpty()))
                     ?: loginState.sessionManager?.getSiteOrNull("jwxt"),
-                cookieClient = if (url.contains("webvpn.xjtu.edu.cn", ignoreCase = true)) {
+                cookieClient = if (!browser.bare && url.contains("webvpn.xjtu.edu.cn", ignoreCase = true)) {
                     loginState.webVpnClientOrNull
                 } else {
                     null
                 },
-                extraCookieDomains = listOfNotNull(host, destinationHost),
+                extraCookieDomains = if (browser.bare) emptyList() else listOfNotNull(host, destinationHost),
                 onAskAgent = { sendToPidai(it, router::open) },
                 onBack = back,
             )
@@ -775,6 +843,15 @@ fun NavEntryBuilder.appPageEntries(
                 notice = route,
                 onBack = back,
                 onOpenUrl = { url -> router.open(AppRoute.Browser(url)) },
+                resolveBulletin = { noticeId ->
+                    val fetched = com.xjtu.toolbox.bulletin.BulletinApi.fetch(com.xjtu.toolbox.BuildConfig.VERSION_NAME)
+                    if (fetched != null) {
+                        com.xjtu.toolbox.bulletin.BulletinStore().cachedJson = fetched.rawJson
+                        fetched.items.firstOrNull { it.id == noticeId }
+                    } else {
+                        null
+                    }
+                },
             )
         }
         page<AppRoute.Community>(transition = expand(AppRoute.Community::class)) {

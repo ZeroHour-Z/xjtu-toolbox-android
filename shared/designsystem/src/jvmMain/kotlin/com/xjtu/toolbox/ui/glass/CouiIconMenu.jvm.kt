@@ -51,7 +51,8 @@ private fun CouiFallbackEntries(entries: List<CouiMenuEntry>, onDismiss: () -> U
         when (entry) {
             is CouiMenuEntry.Option -> {
                 val colors = MiuixTheme.colorScheme
-                val color = if (entry.selected) colors.primary else colors.onSurface
+                val selected = entry.checked ?: entry.selected
+                val color = if (selected) colors.primary else colors.onSurface
                 val leadingIcon: (@Composable () -> Unit)? = entry.icon?.let { imageVector ->
                     {
                         Icon(
@@ -67,17 +68,17 @@ private fun CouiFallbackEntries(entries: List<CouiMenuEntry>, onDismiss: () -> U
                         Text(
                             entry.text,
                             style = MiuixTheme.textStyles.body1,
-                            fontWeight = if (entry.selected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = color,
                         )
                     },
                     onClick = {
-                        onDismiss()
+                        if (entry.checked == null) onDismiss()
                         entry.onClick()
                     },
                     leadingIcon = leadingIcon,
                     // 选中态改用勾：和 COUI 侧 selected 的语义一致
-                    trailingIcon = if (entry.selected) {
+                    trailingIcon = if (selected) {
                         {
                             Icon(
                                 Icons.Default.Check,

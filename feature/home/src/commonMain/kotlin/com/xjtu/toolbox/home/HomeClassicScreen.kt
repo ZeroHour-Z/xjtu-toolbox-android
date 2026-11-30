@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
@@ -95,6 +96,7 @@ import com.xjtu.toolbox.ui.theme.Editorial
 import com.xjtu.toolbox.ui.theme.EditorialRule
 import com.xjtu.toolbox.ui.theme.LocalIsDarkTheme
 import com.xjtu.toolbox.ui.theme.serviceColor
+import com.xjtu.toolbox.ui.theme.serviceColorOverride
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -136,9 +138,11 @@ fun HomeClassicScreen(
 ) {
     val honored = host.honoredCards
     // 用目录全量：图标配色按它在目录里的下标取，过滤会让配色挪位。
-    val catalog = remember(host.audience) { AppServices.homeFor(host.audience) }
+    val catalog = remember(host.audience, host.extraServices) {
+        AppServices.homeFor(host.audience) + host.extraServices
+    }
     // 配色随应用主题变化，不能放进 remember。
-    val colorByKey = catalog.associate { it.route.id to serviceColor(it.route.id) }
+    val colorByKey = catalog.associate { it.route.id to serviceTint(it) }
     // 宿主每次重组都是新对象：回调统一经它的最新值转一手，引用固定下来，
     // 数据没变的格子才能跳过重组（HomeServiceRow 按值比较，里面的 lambda 也算在内）
     val currentHost by rememberUpdatedState(host)
@@ -152,7 +156,7 @@ fun HomeClassicScreen(
         val id = service.route.id
         return HomeServiceRow(
             key = service.route.id,
-            icon = HomeIcons.of(service.route),
+            icon = HomeIcons.of(service.route, service.iconName),
             title = service.title,
             subtitle = service.subtitle,
             color = colorByKey[id] ?: Color.Unspecified,
@@ -161,6 +165,7 @@ fun HomeClassicScreen(
             stat = stat?.value,
             statDetail = stat?.detail,
             lines = stat?.lines.orEmpty().ifEmpty { HomeCards.linesOf(id, emptyMap()) },
+            heroIsTitle = service.pluginPage,
         )
     }
 
@@ -180,7 +185,7 @@ fun HomeClassicScreen(
                 )
             }
         } else null
-    val groups = HomeCards.groups(host.audience, host.stats, host.openableRouteIds)
+    val groups = HomeCards.groups(host.audience, host.stats, host.openableRouteIds, host.extraServices)
     val layoutStore = remember { SettingsStore() }
     val background = remember(HomeLayoutRevision.current) { layoutStore.homeBackground }
     val wallpaper = remember(HomeLayoutRevision.current) { layoutStore.homeWallpaperImage.takeIf { background == "image" }.orEmpty() }
@@ -262,7 +267,7 @@ fun HomeClassicScreen(
                     )
                     Spacer(Modifier.height(SECTION_GAP))
                 } else if (HomeCard.TIPS in honored) {
-                    HomeTipPanel(onRoute = host::onRoute, bottomGap = SECTION_GAP)
+                    HomeTipPanel(onRoute = host::onRoute, bottomGap = SECTION_GAP, openableRouteIds = host.openableRouteIds)
                 }
                 EditorialFrontPage(
                     modifier = Modifier.enterOnce(0),
@@ -275,12 +280,31 @@ fun HomeClassicScreen(
             if (HomeCard.SERVICE_GRID in honored && groups.isNotEmpty()) {
                 Spacer(Modifier.height(20.dp))
                 HomeIndexCard(
-                    sections = groups.map { group ->
-                        IndexCategorySection(
-                            title = group.category.title,
-                            accent = serviceColor(HomeIcons.accentKey(group.category)),
-                            rows = group.rows.map { indexRow(it.service, it.stat, it.statDetail) },
-                        )
+                    // 插件公开页接在内置功能后面：**同一类里分两段画**，第二段的标题就是那行
+                    // 小标题「插件」。第一段空了（整类都是插件，理论上不会有）就不画。
+                    sections = groups.flatMap { group ->
+                        val (builtin, plugins) = group.rows.partition { !it.service.pluginPage }
+                        val accent = serviceColor(HomeIcons.accentKey(group.category))
+                        buildList {
+                            if (builtin.isNotEmpty()) {
+                                add(
+                                    IndexCategorySection(
+                                        title = group.category.title,
+                                        accent = accent,
+                                        rows = builtin.map { indexRow(it.service, it.stat, it.statDetail) },
+                                    ),
+                                )
+                            }
+                            if (plugins.isNotEmpty()) {
+                                add(
+                                    IndexCategorySection(
+                                        title = "插件",
+                                        accent = serviceColor(PLUGIN_ACCENT_KEY),
+                                        rows = plugins.map { indexRow(it.service, it.stat, it.statDetail) },
+                                    ),
+                                )
+                            }
+                        }
                     },
                     modifier = Modifier.enterOnce(1),
                 )
@@ -311,6 +335,9 @@ fun HomeClassicScreen(
 }
 
 // ── 首页版式 ──
+
+/** 「插件」那一段的配色键（与 `serviceColor` 里的插件色同一套）。 */
+private const val PLUGIN_ACCENT_KEY = "plugin/"
 
 /** 分类面板：白色卡面、细描边与柔和投影；今日安排使用蓝色底。 */
 @Composable
@@ -362,8 +389,10 @@ private fun EditorialMasthead(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
+            // 40dp 是 30sp/38sp 刊头在 1x 下的行高；字号放大后行高要跟着长，
+            // 否则「晚上好」的顶会被这一行切掉（#622）
             Row(
-                Modifier.fillMaxWidth().height(40.dp),
+                Modifier.fillMaxWidth().heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -375,7 +404,7 @@ private fun EditorialMasthead(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(dateLabel, fontSize = 12.sp, color = muted, maxLines = 1)
                 if (weekNumber in 1..MAX_TEACHING_WEEK) {
                     Text("  ", fontSize = 12.sp, color = muted.copy(alpha = 0.5f))
@@ -756,6 +785,8 @@ private fun InboxBrief(summary: HomeInboxSummary, ink: Color, muted: Color, onLo
             style = MiuixTheme.textStyles.footnote2,
             color = muted,
             maxLines = 1,
+            // 左边那条待办标题占着 weight(1f)，字号放大后这一格会被挤没，末尾给省略号（#622）
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.width(2.dp))
         Icon(
@@ -838,37 +869,62 @@ private fun IndexEntry(row: HomeServiceRow, modifier: Modifier = Modifier) {
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val tile = if (dark) lerp(AppCardColor, Color.White, 0.045f)
         else lerp(AppCardColor, MiuixTheme.colorScheme.surface, 0.65f)
-    val iconColor = if (dark) lerp(row.color, Color.White, 0.4f) else row.color
-    Row(
-        modifier.background(tile, RoundedCornerShape(15.dp))
+    val tintColor = homeCardVividColor(row.key, row.color, dark)
+    val iconColor = homeCardLabelColor(row.key, row.color, dark)
+    val borderAlpha = homeCardTintSpec(dark = dark, glass = false).borderAlpha
+    val shape = RoundedCornerShape(15.dp)
+    Box(
+        modifier
+            .background(tile, shape)
+            .border(0.7.dp, tintColor.copy(alpha = borderAlpha), shape)
             .opensRow(row, 15.dp) { m ->
-                Row(
-                    m.background(tile, RoundedCornerShape(15.dp)).padding(horizontal = 10.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) { IndexEntryBody(row, dark, ink, muted, iconColor) }
-            }
-            .padding(horizontal = 10.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    m.background(tile, shape)
+                        .border(0.7.dp, tintColor.copy(alpha = borderAlpha), shape),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    HomeCardTintOverlay(
+                        icon = row.icon,
+                        color = tintColor,
+                        dark = dark,
+                        glass = false,
+                        cornerRadius = 15.dp,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    IndexEntryBody(
+                        row, dark, ink, muted, iconColor,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                    )
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
     ) {
-        IndexEntryBody(row, dark, ink, muted, iconColor)
+        HomeCardTintOverlay(
+            icon = row.icon,
+            color = tintColor,
+            dark = dark,
+            glass = false,
+            cornerRadius = 15.dp,
+            modifier = Modifier.matchParentSize(),
+        )
+        IndexEntryBody(
+            row, dark, ink, muted, iconColor,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+        )
     }
 }
 
 @Composable
-private fun RowScope.IndexEntryBody(
+private fun IndexEntryBody(
     row: HomeServiceRow,
     dark: Boolean,
     ink: Color,
     muted: Color,
     iconColor: Color,
+    modifier: Modifier = Modifier,
 ) {
-    Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-        // 纯色图标：去掉原来的 34dp 淡色圆角底块，只留彩色字形
-        Icon(row.icon, null, tint = iconColor, modifier = Modifier.size(22.dp))
-    }
-    Spacer(Modifier.width(9.dp))
-    Column(Modifier.weight(1f)) {
-        Text(row.title, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, color = ink,
+    Column(modifier) {
+        Text(row.title, fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, color = ink,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(3.dp))
         Text(row.stat ?: row.subtitle,
@@ -918,7 +974,20 @@ internal data class HomeServiceRow(
     val lines: List<HomeLine> = emptyList(),
     /** 点明细里带链接的一条（网址、`tel:`、`app:`、`agent:`）；null = 明细不可点。 */
     val onLink: ((String) -> Unit)? = null,
-)
+    /**
+     * 卡片上那行大字用 [title] 而不是 [subtitle]。
+     *
+     * 内置功能是「小字名字 + 大字状态/说明」；插件页没有状态可给，大字就该是**页面标题**，
+     * 小字写插件名（见 `HomeTileBoard` 的 TileHero）。
+     */
+    val heroIsTitle: Boolean = false,
+) {
+    /**
+     * 卡片上那行小字。内置功能放名字；插件页放插件名——大字已经让给页面标题了，
+     * 小字再写一遍页面名就成了「文字与样式 / 文字与样式」。
+     */
+    val labelText: String get() = if (heroIsTitle) subtitle else title
+}
 
 /** 点开功能页，并让功能页从这一块放大出来。 */
 @Composable
@@ -953,6 +1022,14 @@ private fun Modifier.opensRow(
             },
         )
 }
+
+/**
+ * 一个入口的配色：插件页自己声明了 `iconColor` 就用它，否则按路由取默认
+ * （插件 dex 橙 / web 蓝，内置功能各有一色）。
+ */
+@Composable
+internal fun serviceTint(service: AppService): Color =
+    serviceColorOverride(service.colorHex) ?: serviceColor(service.route.id)
 
 /** 首页各卡之间统一的间距。 */
 private val SECTION_GAP = 14.dp

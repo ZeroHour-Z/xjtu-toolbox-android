@@ -41,6 +41,18 @@ data class AppService(
      * 页面里加了能单独说出名字的功能就登记在这，不然小岱会说 App 没有。
      */
     val features: List<String> = emptyList(),
+    /**
+     * 这是插件公开页，不是内置功能（2026-11）。
+     *
+     * 插件页由宿主在运行时追加到目录末尾（见 `HomeHost.extraServices`）。首页编辑态的
+     * 添加面板、经典版的服务列表靠这个标记在**内置功能之后**插一行小标题「插件」，
+     * 内置功能那边不加标题。
+     */
+    val pluginPage: Boolean = false,
+    /** 插件页声明的图标（语义名，见 `HomeIcons.semantic`）；空 = 按类型默认（dex 拼图 / web 地球）。 */
+    val iconName: String = "",
+    /** 插件页声明的图标颜色 `#RRGGBB`；空 = 按类型默认（dex 橙 / web 蓝，与列表里的类型徽章同色）。 */
+    val colorHex: String = "",
 )
 
 object AppServices {
@@ -72,7 +84,7 @@ object AppServices {
         AppService(AppRoute.Zyxf, "学辅资料", "历年卷与复习资料", ServiceCategory.STUDY, listOf("学辅", "仲英学辅", "历年卷", "真题", "复习资料", "课件", "笔记"),
             features = listOf("小岱找资料：说要找什么，小岱帮你挑")),
         AppService(AppRoute.DegreeProgress, "学业进度", "培养方案与毕业要求", ServiceCategory.CLASS, listOf("培养方案", "毕业进度", "毕业要求", "学分", "还差多少学分", "方案树", "转专业"), audience = AccountType.UNDERGRADUATE),
-        AppService(AppRoute.Transcript, "成绩单", "电子成绩单", ServiceCategory.CLASS, listOf("成绩证明", "打印成绩"), showOnHome = false, audience = AccountType.UNDERGRADUATE),
+        AppService(AppRoute.Transcript, "成绩单", "电子成绩单", ServiceCategory.CLASS, listOf("成绩证明", "打印成绩"), audience = AccountType.UNDERGRADUATE),
         AppService(AppRoute.Browser(EnrollmentCertificate.CHINESE.url), "在读证明（中文）", "电子凭证平台申请与下载", ServiceCategory.CLASS,
             listOf("在读证明", "学籍证明", "在校证明"), showOnHome = false, audience = AccountType.UNDERGRADUATE,
             features = listOf("在读证明：在学校电子凭证平台申请中文版，在我的页面也可选择中英文版")),
@@ -80,7 +92,7 @@ object AppServices {
             listOf("在读证明", "英文证明", "学生证明"), showOnHome = false, audience = AccountType.UNDERGRADUATE,
             features = listOf("中英文在读证明：打开学校工作流申请与下载")),
         AppService(AppRoute.Notification, "通知公告", "教务与学院通知", ServiceCategory.LIFE, listOf("通知", "公告", "教务"),
-            features = listOf("小岱通知精选：从多个来源里挑出和你相关的")),
+            features = listOf("小岱通知精选：从多个来源里挑出和你相关的", "按来源看：顶部来源条点一个只看这一个来源，右上角「更多」里管理通知来源、设通知规则")),
         AppService(AppRoute.Faculty, "教师主页", "教师与研究方向", ServiceCategory.STUDY, listOf("教师", "老师", "导师", "博导", "硕导", "研究方向", "teacher", "faculty")),
 
         AppService(AppRoute.CampusCard, "校园卡", "余额与今日消费", ServiceCategory.LIFE, listOf("一卡通", "余额"),
@@ -97,6 +109,14 @@ object AppServices {
         AppService(AppRoute.Fitness, "体测查询", "体测成绩与明细", ServiceCategory.LIFE, listOf("体测", "体育", "体能", "fitness")),
         AppService(AppRoute.YellowPage, "校园黄页", "校内电话与机构", ServiceCategory.LIFE, listOf("黄页", "电话", "分机")),
         AppService(AppRoute.CampusBus, "校车查询", "班次、站点与余量", ServiceCategory.LIFE, listOf("校车", "班车", "通勤车", "创新港班车", "兴庆班车", "bus")),
+        AppService(AppRoute.SuperApp, "移动交大", "学校全部网上服务", ServiceCategory.LIFE,
+            listOf("移动交大", "superapp", "服务大厅", "一网通办", "办事", "网上办事", "在读证明", "缴网费", "宿舍电费", "体检", "会议室预约", "报修", "失物招领", "心理咨询"),
+            features = listOf(
+                "服务分类：按教育教学、校园生活、财务等分类浏览学校的网上服务",
+                "搜索服务：按名称或拼音找服务",
+                "专区：体检、预约、缴费、校园卡等专区里的子服务",
+                "服务详情：长按看说明、主管部门与联系电话",
+            )),
 
         AppService(AppRoute.WebVpnConverter, "WebVPN", "非校园网访问转换", ServiceCategory.TOOL, listOf("vpn", "webvpn")),
         AppService(AppRoute.Agent, "小岱", "校园 AI 助手", ServiceCategory.TOOL, listOf("问小岱", "屁岱", "ai", "助手")),

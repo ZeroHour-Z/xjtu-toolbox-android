@@ -48,10 +48,13 @@ enum class DiscussionSort(val label: String, val field: String, val searchTerm: 
     CREATED("最新发布", "CREATED_AT", "sort:created-desc"),
 }
 
-/** 列表查询条件。[author] 非空时走搜索（discussions 连接没有 author 参数），这时分类要用 [categoryName]。 */
+/**
+ * 列表查询条件。discussions 连接不能按作者筛、也只收一个分类，所以 [author] 或 [categoryNames] 非空时走搜索，
+ * 这时只认 [categoryNames]（命中任一即可），不看 [categoryId]。
+ */
 data class DiscussionQuery(
     val categoryId: String? = null,
-    val categoryName: String? = null,
+    val categoryNames: List<String> = emptyList(),
     val state: DiscussionStateFilter = DiscussionStateFilter.OPEN,
     val sort: DiscussionSort = DiscussionSort.UPDATED,
     val author: String? = null,
@@ -62,16 +65,17 @@ fun discussionSearchText(owner: String, name: String, query: DiscussionQuery): S
     append("repo:$owner/$name is:discussion")
     query.state.searchTerm?.let { append(' ').append(it) }
     query.author?.filter { it.isLetterOrDigit() || it == '-' }?.takeIf { it.isNotEmpty() }?.let { append(" author:").append(it) }
-    query.categoryName?.replace("\"", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { append(" category:\"").append(it).append('"') }
+    query.categoryNames.map { it.replace("\"", "").trim() }.filter { it.isNotEmpty() }
+        .forEach { append(" category:\"").append(it).append('"') }
     append(' ').append(query.sort.searchTerm)
 }
 
-/** 只有这个分类限制发帖（App 公告的来源，见 .github/workflows/announce.yml）。GitHub 没有公告格式字段，按 slug 认。 */
-const val ANNOUNCEMENT_SLUG = "announcements"
+/** 只有这个分类限制发帖（「通知公告」，App 公告的来源，见 .github/workflows/announce.yml）。GitHub 没有公告格式字段；slug 会随改名变，按 ID 认。 */
+const val ANNOUNCEMENT_CATEGORY_ID = "DIC_kwDORTKuMs4DGBYS"
 
 /** 公告分类是 GitHub 的公告格式：只有仓库 ADMIN / MAINTAIN 能发；WRITE（协作者）和普通用户都不行。 */
 fun canPostIn(category: GithubDiscussionCategory, viewerPermission: String?): Boolean =
-    category.slug != ANNOUNCEMENT_SLUG || viewerPermission == "ADMIN" || viewerPermission == "MAINTAIN"
+    category.id != ANNOUNCEMENT_CATEGORY_ID || viewerPermission == "ADMIN" || viewerPermission == "MAINTAIN"
 
 fun postableCategories(categories: List<GithubDiscussionCategory>, viewerPermission: String?) =
     categories.filter { canPostIn(it, viewerPermission) }
@@ -83,7 +87,7 @@ const val ANNOUNCE_SKELETON = "### 等级\n\n普通\n\n### 正文\n\n\n\n### 链
 
 /** 换到公告分类且正文空着就填骨架；从公告换走时骨架没动过就清掉。 */
 fun bodyForCategory(category: GithubDiscussionCategory?, body: String): String = when {
-    category?.slug == ANNOUNCEMENT_SLUG -> body.ifBlank { ANNOUNCE_SKELETON }
+    category?.id == ANNOUNCEMENT_CATEGORY_ID -> body.ifBlank { ANNOUNCE_SKELETON }
     body == ANNOUNCE_SKELETON -> ""
     else -> body
 }

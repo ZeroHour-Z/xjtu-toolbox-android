@@ -3,6 +3,7 @@ package com.xjtu.toolbox.server
 import com.xjtu.toolbox.FakeCampusProxy
 import com.xjtu.toolbox.platform.JvmCredentialStore
 import com.xjtu.toolbox.platform.dataRootOverride
+import com.xjtu.toolbox.platform.secretProtectorForPlatform
 import com.xjtu.toolbox.platform.wipeSecureStore
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
@@ -201,8 +202,15 @@ class ServeServerTest {
             assertTrue(fileA.isFile, "第一次启动必须把令牌落盘：$fileA")
             // 令牌形状：Base64URL、无填充（它要出现在命令行与 cookie 里）
             assertTrue(tokenA.matches(Regex("[A-Za-z0-9_-]{43}")), "令牌形状不对：$tokenA")
-            // 落盘的**就是**那一枚（用纯 java.util.Properties 读，证明格式与键名是稳定的）
-            assertEquals(tokenA, Properties().also { p -> fileA.inputStream().use { p.load(it) } }.getProperty(AccessToken.KEY))
+            // 用纯 java.util.Properties 读，证明格式与键名是稳定的；有系统保护器时盘上是密文
+            fun onDisk(file: File) =
+                Properties().also { p -> file.inputStream().use { p.load(it) } }.getProperty(AccessToken.KEY)
+            val storedA = onDisk(fileA)
+            if (secretProtectorForPlatform() == null) {
+                assertEquals(tokenA, storedA)
+            } else {
+                assertFalse(tokenA in storedA, "盘上不能出现明文令牌")
+            }
             if (fileA.toPath().fileSystem.supportedFileAttributeViews().contains("posix")) {
                 assertEquals(
                     setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
@@ -217,9 +225,7 @@ class ServeServerTest {
 
             assertEquals(tokenA, tokenB, "下一次启动必须沿用同一枚令牌（否则每次重启都要重新贴）")
             // 而且是**读**出来的，不是又生成了一枚覆盖上去：文件内容原样不变
-            assertEquals(tokenA, File(second, storeFile).readText().let { raw ->
-                Properties().also { p -> p.load(raw.reader()) }.getProperty(AccessToken.KEY)
-            })
+            assertEquals(storedA, onDisk(File(second, storeFile)))
         } finally {
             dataRootOverride = null
             wipeSecureStore(AccessToken.STORE_NAME)

@@ -133,10 +133,10 @@ internal class DesktopScheduleHost(private val auth: DesktopAuth) : ScheduleHost
     override val attendanceBadgeEnabled: Boolean
         get() = desktopSettings.scheduleAttendanceBadge
 
-    override fun cache(accountId: String?): ScheduleCacheStore =
-        KeyValueScheduleCacheStore(
-            secureKeyValueStore(accountScopedStoreName(SCHEDULE_CACHE_STORE, accountId)),
-        )
+    override val openWeekViewByDefault: Boolean
+        get() = desktopSettings.scheduleOpenWeekView
+
+    override fun cache(accountId: String?): ScheduleCacheStore = desktopAccountCache(accountId)
 
     override val customCourses: CustomCourseStore =
         KeyValueCustomCourseStore(secureKeyValueStore(CUSTOM_COURSE_STORE))
@@ -168,3 +168,12 @@ internal class DesktopScheduleHost(private val auth: DesktopAuth) : ScheduleHost
         const val CUSTOM_COURSE_STORE = "custom_courses"
     }
 }
+
+/**
+ * 按账号分文件的 JSON 缓存（`schedule_cache<账号后缀>`）：课表族、教材、成绩、学堂列表等
+ * 与 `:app` 的 `DataCache` 同键同格式的数据都落在这里。
+ */
+internal fun desktopAccountCache(accountId: String?): ScheduleCacheStore =
+    KeyValueScheduleCacheStore(
+        secureKeyValueStore(accountScopedStoreName(DesktopScheduleHost.SCHEDULE_CACHE_STORE, accountId)),
+    )

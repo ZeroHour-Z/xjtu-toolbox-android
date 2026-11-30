@@ -1,5 +1,6 @@
 package com.xjtu.toolbox
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -44,11 +45,36 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     companion object {
-        /** 启动后要打开的页面，值是 [AppRoute.id]。小组件、通知、桌面快捷方式都用它。 */
+        /** 通知、小组件、桌面快捷方式专用入口别名；manifest 中不导出，外部应用无法直接拉起。 */
+        const val INTERNAL_LAUNCH_ALIAS = "com.xjtu.toolbox.InternalLaunch"
+
+        /** 启动后要打开的页面，值是 [AppRoute.id]。仅通过 [INTERNAL_LAUNCH_ALIAS] 传入时生效。 */
         const val EXTRA_LAUNCH_ROUTE = "extra_launch_route"
 
-        /** 启动后要切到的底栏 tab，值是 [BottomTab.name]。 */
+        /** 启动后要切到的底栏 tab，值是 [BottomTab.name]。仅通过 [INTERNAL_LAUNCH_ALIAS] 传入时生效。 */
         const val EXTRA_LAUNCH_TAB = "extra_launch_tab"
+
+        /** 构造仅限本应用内部（通知 / 小组件 / 快捷方式）使用的启动 Intent。 */
+        fun internalLaunchIntent(context: Context, routeId: String? = null): Intent = Intent().apply {
+            setClassName(context, INTERNAL_LAUNCH_ALIAS)
+            if (routeId != null) putExtra(EXTRA_LAUNCH_ROUTE, routeId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+
+        /** 仅信任经不导出内部别名进入且非历史记录重放的 Intent，拒绝第三方伪造内部启动 extra。 */
+        internal fun isInternalLaunchIntent(intent: Intent?): Boolean =
+            intent != null &&
+                intent.data == null &&
+                intent.component?.className == INTERNAL_LAUNCH_ALIAS &&
+                (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+
+        /** 仅 debug 包：命令行指定要装的插件包路径，直接走 inspect + commit，跳过设置页。 */
+        const val EXTRA_PLUGIN_INSTALL = "extra_plugin_install"
+
+        /** 仅 debug 包：启动后直接打开的插件 id / 页面 id。 */
+        const val EXTRA_PLUGIN = "extra_plugin"
+        const val EXTRA_PLUGIN_LIST = "extra_plugin_list"
+        const val EXTRA_PLUGIN_PAGE = "extra_plugin_page"
     }
 
     /** 登录恢复完成（首帧已画出）后为 true，SplashScreen 据此消失。 */
@@ -156,12 +182,13 @@ class MainActivity : ComponentActivity() {
         consumeLaunchIntent(intent)
     }
 
-    /** 文章入口自动阅读，普通深链保留草稿；控件路由取自无 data 的内部入口。 */
+    /** 外部深链与阅读入口一律只填草稿；内部路由 extra 仅信任不导出的 [INTERNAL_LAUNCH_ALIAS]。 */
     private fun consumeLaunchIntent(intent: Intent?) {
         incomingImages?.cancel()
+        if (BuildConfig.DEBUG) consumePluginDebugIntent(intent)
         val deepLink = intent?.let(DeepLinkRouter::resolve)
         if (deepLink?.sharedMaterial == true) AccountContext.restoreIfNeeded()
-        val extras = intent?.takeIf { it.data == null && it.component?.className != DeepLinkRouter.PIDAI_LINK_ALIAS }
+        val extras = intent?.takeIf(::isInternalLaunchIntent)
         launchRoute.value = deepLink?.route
             ?: extras?.getStringExtra(EXTRA_LAUNCH_ROUTE)?.let(::appRouteOf)
         // 从系统通知点进来：收纳里同一件事一并算看过，不然通知点了、收纳的红点还在
@@ -180,6 +207,42 @@ class MainActivity : ComponentActivity() {
             deepLink.sharedMaterial -> importSharedMaterial(deepLink)
             deepLink.imageUris.isNotEmpty() -> importSharedImages(deepLink)
             else -> deepLink.prompt?.let { AgentPendingPrompt.set(it, draftOnly = !deepLink.autoSend) }
+        }
+    }
+
+    /**
+     * 只在 debug 包生效的插件调试入口：不用点设置页，命令行一步到位。
+     *
+     * ```
+     * adb shell am start -n com.xjtu.toolbox.debug/com.xjtu.toolbox.MainActivity \
+     *   --es extra_plugin_install /sdcard/Download/sample-debug.apk
+     * adb shell am start -n com.xjtu.toolbox.debug/com.xjtu.toolbox.MainActivity \
+     *   --es extra_plugin com.example.demo --es extra_plugin_page home
+     * ```
+     */
+    private fun consumePluginDebugIntent(intent: Intent?) {
+        val path = intent?.getStringExtra(EXTRA_PLUGIN_INSTALL)
+        if (!path.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_PLUGIN_INSTALL)
+            lifecycleScope.launch {
+                runCatching {
+                    val manager = com.xjtu.toolbox.plugin.PluginManager.get(applicationContext)
+                    val pending = manager.inspect(Uri.fromFile(File(path)))
+                    manager.commit(pending)
+                    Log.i("NekoPluginDebug", "已安装 ${pending.manifest.id} ${pending.manifest.version}")
+                }.onFailure { Log.e("NekoPluginDebug", "插件安装失败：$path", it) }
+            }
+        }
+        intent?.getStringExtra(EXTRA_PLUGIN_LIST)?.let { mode ->
+            intent.removeExtra(EXTRA_PLUGIN_LIST)
+            com.xjtu.toolbox.plugin.PluginOverlay.openList(demo = mode == "demo")
+        }
+        val pluginId = intent?.getStringExtra(EXTRA_PLUGIN)
+        if (!pluginId.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_PLUGIN)
+            val page = intent.getStringExtra(EXTRA_PLUGIN_PAGE)?.takeIf { it.isNotBlank() } ?: "home"
+            Log.i("NekoPluginDebug", "打开插件页 $pluginId/$page")
+            com.xjtu.toolbox.plugin.PluginOverlay.open(pluginId, page)
         }
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,6 +27,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -69,6 +71,7 @@ import com.xjtu.toolbox.game.g2048.Gpa2048Screen
 import com.xjtu.toolbox.game.go.GoScreen
 import com.xjtu.toolbox.game.gomoku.GomokuScreen
 import com.xjtu.toolbox.game.hop.HopScreen
+import com.xjtu.toolbox.ss.SsActivityScreen
 import com.xjtu.toolbox.schedule.AppSchoolCourseSource
 import com.xjtu.toolbox.schedule.ScheduleScreen
 import com.xjtu.toolbox.schedule.SchoolCourseScreen
@@ -78,6 +81,9 @@ import com.xjtu.toolbox.inbox.InboxScreen
 import com.xjtu.toolbox.jiaocai.AppJiaocaiSource
 import com.xjtu.toolbox.jiaocai.TextbookScreen
 import com.xjtu.toolbox.desktop.jiaocai.DesktopJiaocaiTermTextbooks
+import com.xjtu.toolbox.jiaocai1.StoreJiaocai1Cache
+import com.xjtu.toolbox.jwapp.StoreJwappScoreCache
+import com.xjtu.toolbox.lms.StoreLmsCache
 import com.xjtu.toolbox.jiaocai1.AppJiaocai1Source
 import com.xjtu.toolbox.jiaocai1.Jiaocai1LibraryScreen
 import com.xjtu.toolbox.jiaocai1.Jiaocai1PageImages
@@ -153,9 +159,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun ToolboxDesktopApp(
     auth: DesktopAuth,
-    // 开场那一页 = 设置里那格「默认启动 Tab」（规范化值 → 本端页面的映射表在 [desktopStartTarget]）：
-    // 以前这里是写死的 `AppRoute.Main`，设置页里那一行成了一个真能点、但没人读的假开关。
-    initialTarget: DesktopTarget = desktopStartTarget(desktopSettings.defaultTab),
+    // 开场那一页 = 设置里那格「默认启动 Tab」（映射见 [desktopStartTarget]）
+    initialTarget: DesktopTarget = desktopStartTarget(
+        desktopSettings.defaultTab,
+        desktopTabs(desktopSettings.bottomBar, AccountContext.activeAccountType),
+    ),
     /** 公告取数那一枪（[DesktopBulletins.fetch]）。 */
     bulletinFetch: suspend (String) -> BulletinApi.FetchResult? = { BulletinApi.fetch(it) },
     /** 小岱的宿主面（`:core` 的 [AgentHost]）。 */
@@ -165,9 +173,23 @@ internal fun ToolboxDesktopApp(
      * 如实说明这一端只读。`null` = 本进程就是写者（正常那一档）。
      */
     readOnlyReason: String? = null,
+    /**
+     * 激活通道送来的深链目标（点系统通知、或命令行带 `xjtu://…`）：非 `null` 就跳到那一屏，
+     * 处理完调用 [onActivationConsumed]。登录页期间先记着，登录成功后自动补跳。
+     */
+    activationRoute: AppRoute? = null,
+    onActivationConsumed: () -> Unit = {},
 ) {
     var target by remember { mutableStateOf(initialTarget) }
+    var backTarget: DesktopTarget by remember { mutableStateOf(DesktopTarget.App(AppRoute.Main)) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(activationRoute, auth.loggedIn) {
+        val route = activationRoute ?: return@LaunchedEffect
+        if (!auth.loggedIn) return@LaunchedEffect
+        target = DesktopTarget.App(route)
+        onActivationConsumed()
+    }
 
     // 小岱的宿主面：进程内一份（与 `:app` 把小岱挂在导航项上同位 —— 切页不丢会话）。
     val agent = agentHost ?: remember(auth) { DesktopAgentHost(auth) }
@@ -177,6 +199,8 @@ internal fun ToolboxDesktopApp(
     LaunchedEffect(bulletins) { bulletins.check() }
 
     var appearanceTick by remember { mutableIntStateOf(0) }
+    // 小岱改了设置（深色、底栏……）：外壳照设置页同一条路重读
+    SideEffect { (agent as? DesktopAgentHost)?.onSettingsChanged = { appearanceTick++ } }
     val darkModeOverride = remember(appearanceTick) { desktopSettings.darkMode }
     val dynamicColor = remember(appearanceTick) { desktopSettings.dynamicColor }
     // 界面风格（`nav_bar_style`）：与深色模式同一条路 —— 设置页改完走 `onAppearanceChanged`（appearanceTick++）重读
@@ -252,12 +276,22 @@ internal fun ToolboxDesktopApp(
 
         // 共享壳（`:core` 的 AppShell）：底栏 / 侧栏 / 当前页那一层 / 形态学全在它里面，
         // 与 `:app` 是同一份代码。这一端只交三样：五格、当前页、以及「留下谁」那一档。
+        val tabs = remember(appearanceTick, auth.activeAccountId) {
+            desktopTabs(desktopSettings.bottomBar, AccountContext.activeAccountType)
+        }
         val navState = ShellNavState(
-            tabs = desktopTabs(),
+            tabs = tabs,
             target = target.toShell(),
             onSelect = { tab ->
-                // 映射不出来（Custom：端自己的页，这一端没有）就不动
-                tab.target.toDesktop()?.let { target = it }
+                tab.target.toDesktop()?.let {
+                    backTarget = DesktopTarget.App(AppRoute.Main)
+                    target = it
+                }
+            },
+            // 从「我的」进去的子页，仍让那一格高亮
+            highlightOf = { current ->
+                val subPage = current is ShellTarget.App && current.route != AppRoute.Main
+                if (subPage && backTarget == DesktopTarget.Profile) backTarget.toShell() else current
             },
         )
         // 窗口形状喂给共享壳（`:app` 那边由 `AppNavigation` 算好往下提供）：窗口够宽时底栏换侧栏，
@@ -266,7 +300,7 @@ internal fun ToolboxDesktopApp(
             CompositionLocalProvider(LocalIsWideLayout provides wideLayout, LocalAuthExpiry provides authExpiry) {
             AppShell(
                 nav = navState,
-                // 这一端的导航模型是**路由表**（43 条里 37 条不属于任何一格）⇒ 只画当前这一页，
+                // 这一端的导航模型是**路由表**⇒ 只画当前这一页，
                 // 不做「进过的 tab 常驻」（那是 `:app` 五格的形态，见 ShellPageHost）。
                 pageHost = ShellPageHost.CURRENT_ONLY,
                     // 真读设置里的界面风格（与 `:app` 同一个键）：不宽屏时是玻璃胶囊底栏，选「经典」就是今天这一套
@@ -274,17 +308,28 @@ internal fun ToolboxDesktopApp(
                 // 没有系统栏、没有刘海：窗口 chrome 全是 0（壳那边于是只剩底栏本体）
                 bottomInset = 0.dp,
                 contentWindowInsets = WindowInsets(0),
-                page = { opened, _ ->
-                    // 这一端的目标只有共享路由（`DesktopTarget.App`），壳不会递来「全部页面」或 Custom
-                    (opened.target as? ShellTarget.App)?.let { openedTarget ->
-                        DesktopPage(
+                page = { opened, insets ->
+                    when (val destination = opened.target.toDesktop()) {
+                        is DesktopTarget.App -> DesktopPage(
                             auth = auth,
-                            route = openedTarget.route,
+                            route = destination.route,
                             bulletins = bulletins,
                             agentHost = agent,
+                            bottomPadding = insets.bottomBarReserve,
                             onAppearanceChanged = { appearanceTick++ },
+                            onBack = { target = backTarget },
                             onNavigate = { target = it },
                         )
+                        DesktopTarget.Profile -> DesktopProfileScreen(
+                            auth = auth,
+                            bottomPadding = insets.bottomBarReserve,
+                            onNavigate = {
+                                backTarget = DesktopTarget.Profile
+                                target = DesktopTarget.App(it)
+                            },
+                            onLogout = { auth.logout() },
+                        )
+                        null -> Unit
                     }
                 },
             )
@@ -359,6 +404,7 @@ internal val DESKTOP_SUPPORTED_ROUTES = listOf(
     AppRoute.GameHop to "跳一跳",
     AppRoute.GameGo to "围棋",
     AppRoute.GameXiangqi to "象棋",
+    AppRoute.GameMerge to "合成西交大",
 
     AppRoute.PaymentCode to "付款码",
 
@@ -367,6 +413,10 @@ internal val DESKTOP_SUPPORTED_ROUTES = listOf(
     AppRoute.DegreeProgress to "学业进度",
 
     AppRoute.Settings to "设置",
+    AppRoute.Tips to "小贴士",
+    AppRoute.SsActivity to "活动报名",
+    AppRoute.TermReport to "学期总结",
+    AppRoute.Zyxf to "学辅资料",
 
     AppRoute.Accounts to "账号管理",
 
@@ -443,11 +493,14 @@ private fun DesktopPage(
     bulletins: DesktopBulletins,
     /** 小岱的宿主面（只有 `AppRoute.Agent` 用得上；外壳持有，切页不丢会话）。 */
     agentHost: AgentHost,
+    /** 底栏 / 玻璃悬浮栏占掉的高度：长列表页（学辅）的内容要留出这一段。 */
+    bottomPadding: Dp,
     /** 外观设置改完之后戳一下外壳（设置屏通过 `DesktopSettingsHost` 回调过来，见 `ToolboxDesktopApp`）。 */
     onAppearanceChanged: () -> Unit,
+    onBack: () -> Unit,
     onNavigate: (DesktopTarget) -> Unit,
 ) {
-    val back = { onNavigate(DesktopTarget.App(AppRoute.Main)) }
+    val back = onBack
     when (route) {
         AppRoute.Main -> DesktopHomeScreen(
             auth = auth,
@@ -652,7 +705,9 @@ private fun DesktopPage(
                 initialCourseId = route.courseId,
                 initialActivityId = route.activityId,
                 onBack = back,
-                cacheStore = null,
+                cacheStore = remember(auth.activeAccountId) {
+                    StoreLmsCache(desktopAccountCache(auth.activeAccountId), Dispatchers.IO)
+                },
                 showFirstUseHint = !hintPrefs.getBoolean("lms_hint_shown", false),
                 onFirstUseHintRead = { hintPrefs.putBoolean("lms_hint_shown", true) },
                 videoPlayer = DesktopVideoPlayerHost,
@@ -674,7 +729,9 @@ private fun DesktopPage(
                     { onNavigate(DesktopTarget.App(AppRoute.Transcript)) }
                 } else null,
                 jwxt = source,
-                cache = null,
+                cache = remember(auth.activeAccountId) {
+                    StoreJwappScoreCache(desktopAccountCache(auth.activeAccountId), Dispatchers.IO)
+                },
             )
         }
 
@@ -694,7 +751,7 @@ private fun DesktopPage(
             onBack = back,
             onOpenFeedback = { onNavigate(DesktopTarget.App(AppRoute.Feedback)) },
         )
-        // 反馈：上游是飞书开放平台，不套 `DesktopSiteGate`；凭据没配时表单隐藏、只剩外链。
+        // 反馈：上游是自家反馈后端（api.dzhz.top/feedback），不套 `DesktopSiteGate`；地址置空时表单隐藏、只剩外链。
         AppRoute.Feedback -> FeedbackScreen(
             source = remember { AppFeedbackSource },
             onOpenUrl = { url -> if (url.isNotBlank()) openInBrowser(url) },
@@ -729,10 +786,10 @@ private fun DesktopPage(
         AppRoute.Jiaocai -> DesktopSiteGate(auth, DesktopAuth.JIAOCAI_SITE_KEY, "教材中心") { site ->
             TextbookScreen(
                 source = remember(site) { AppJiaocaiSource(site) },
-                termTextbooks = DesktopJiaocaiTermTextbooks,
+                termTextbooks = remember(auth) { DesktopJiaocaiTermTextbooks(auth) },
                 jiaocai1Source = remember(site) { AppJiaocai1Source(site, jiaocai1CacheRoot()) },
                 jiaocai1Shelf = remember { DesktopJiaocai1ShelfStore() },
-                jiaocai1Cache = null,
+                jiaocai1Cache = remember(auth.activeAccountId) { StoreJiaocai1Cache(desktopAccountCache(auth.activeAccountId)) },
                 onBack = back,
                 onOpenBook = { ssno, title ->
                     onNavigate(DesktopTarget.App(AppRoute.Jiaocai1Reader(ssno, title)))
@@ -760,17 +817,13 @@ private fun DesktopPage(
             files = DesktopDownloadedFilesHost,
             onPlayTask = { task -> DesktopDownloads.openDownloadedFile(task.filePath) },
         )
-        // 设置：屏在 `:core`（`SettingsScreen`，与 `:app` 同一份），
-        // 这一端只装配两样：落盘的偏好存储（`desktopSettings`）与宿主槽位（`DesktopSettingsHost`，
-        // 声明这一端**真会照着办**的行）。宿主没有的那几组（通知与提醒 / 更新）整组不画，
-        // 「数据与隐私」已接桌面归档（导出 / 导入数据存档）—— 见那个类的 KDoc 与 honoredRows。
+        // 设置：屏与手机同一份，这一端只给偏好存储与宿主槽位（声明真会照着办的行，见 DesktopSettingsHost）
         AppRoute.Settings -> SettingsScreen(
             store = desktopSettings,
             host = remember {
                 DesktopSettingsHost(
                     notifyAppearanceChanged = onAppearanceChanged,
-                    onOpenAccounts = { onNavigate(DesktopTarget.App(AppRoute.Accounts)) },
-                    onLogout = { auth.logout() },
+                    notifyNetworkModeChanged = { auth.detectAccessMode() },
                 )
             },
             onBack = back,
@@ -785,6 +838,7 @@ private fun DesktopPage(
             onNavigate = { onNavigate(DesktopTarget.App(it)) },
             // 桌面没有 BLE ⇒ 棋类那几行不显示「联机」，也不许诺一个点了会失败的模式
             supportsOnline = false,
+            canOpen = { it.id in DESKTOP_OPENABLE_ROUTE_IDS },
         )
         AppRoute.Game2048 -> Gpa2048Screen(onBack = back)
         AppRoute.GameBlocks -> BlocksScreen(onBack = back)
@@ -806,28 +860,8 @@ private fun DesktopPage(
         )
         AppRoute.GameXiangqi -> XiangqiScreen(onBack = back)
 
-        // 合成西交大（`AppRoute.GameMerge`）：这一条卡的不是**取数**，而是**载体**。
-        //
-        // 游戏本体是 `:app` 的 `assets/games/merge/`：HTML + 776 行 JS + 本地 Matter.js 物理引擎
-        //（408KB，全程不联网），跑在 Android 的 WebView 里。桌面端没有 WebView —— Compose Desktop
-        // 的渲染栈是 skiko/Skia，没有浏览器内核；依赖里也没有任何 JVM 上的 JS 引擎
-        //（`gradle/libs.versions.toml` 里没有 nashorn / rhino / graaljs / jcef / JavaFX WebView，
-        // 而且 JDK 21 已经不再自带 nashorn）⇒ 这 408KB 页面在这一端没有能执行它的地方。
-        //
-        // 所以这里**如实说明**，而不是落进通用的「没搬过来」页（那一页写的是「取数还在 :app」——
-        // 对这条路由是错的），更不另写一屏「简化版合成西交大」冒充它（那是本仓库验收判过 fail 的
-        // 「自制探针」模式）。它**不进** `DESKTOP_SUPPORTED_ROUTES`（那里只放真能用的）。
-        //
-        // TODO（要真点亮它，两条路都要动依赖/资源，不在这一轮）：
-        //  ① 引入 JCEF 或 JavaFX WebView 当宿主的 WebView 面，并把 `assets/games/merge/` 搬进
-        //     `:core` 的资源（与跳一跳那 9 张地标图同一个搬法）；
-        //  ② 把游戏规则（`LEVELS` / 合成计分 / 投放权重）搬进 `:core` 用 Compose 重画 —— 但物理
-        //     是它的本体，重画出来是**另一个游戏**，不划算。
-        AppRoute.GameMerge -> HostUnavailableScreen(
-            title = "桌面版暂不支持合成西交大",
-            lines = listOf("请在手机上玩。"),
-            onNavigate = onNavigate,
-        )
+        // 合成西交大：游戏页在本机回环服务里跑，显示在独立的浏览器窗口（见 DesktopMergeGame）
+        AppRoute.GameMerge -> DesktopMergeGameScreen(onBack = back)
 
         // 匹配交友（`AppRoute.Match`，也是最后一条从「说明页」变真屏的路由）。
         //
@@ -855,8 +889,7 @@ private fun DesktopPage(
             gapNote = "桌面版不能扫码，可以粘贴对方发来的文字码。",
         )
         AppRoute.Agent -> DesktopAgentScreen(agentHost, onNavigate)
-        // 资料站（zyxf）没有桌面端实现：显式给一条分支，不依赖 else。
-        AppRoute.Zyxf -> NotPortedScreen(onNavigate)
+        AppRoute.Zyxf -> DesktopZyxfPage(auth, bottomPadding)
         // 学业进度：取数与课表缓存都是本机的，在修课程读日程屏写的那份缓存。
         AppRoute.DegreeProgress -> DesktopSiteGate(auth, DesktopAuth.JWXT_SITE_KEY, "教务") { _ ->
             val source = remember(auth) {
@@ -877,10 +910,28 @@ private fun DesktopPage(
         )
         // 扫一扫是 Android 顶栏的相机入口，桌面端没有这一屏。
         AppRoute.QrScan -> NotPortedScreen(onNavigate)
-        AppRoute.Tips -> com.xjtu.toolbox.tips.TipsScreen(onBack = back, onRoute = { onNavigate(DesktopTarget.App(it)) })
-        // 活动报名、学期总结的屏都在 :app（安卓专属），桌面端没有。
-        AppRoute.SsActivity -> NotPortedScreen(onNavigate)
-        AppRoute.TermReport -> NotPortedScreen(onNavigate)
+        AppRoute.Tips -> com.xjtu.toolbox.tips.TipsScreen(
+            onBack = back,
+            onRoute = { onNavigate(DesktopTarget.App(it)) },
+            openableRouteIds = DESKTOP_OPENABLE_ROUTE_IDS,
+        )
+        // 活动报名、学期总结、移动交大的屏都在 :app（安卓专属），桌面端没有。
+        AppRoute.SsActivity -> DesktopSiteGate(auth, DesktopAuth.SS_SITE_KEY, "智慧社区") { site ->
+            SsActivityScreen(
+                site = site,
+                onBack = back,
+                onOpenWeb = { url -> desktopBrowserTarget(url)?.let { openInBrowser(it) } },
+            )
+        }
+        AppRoute.TermReport -> DesktopTermReportScreen(auth, back)
+        AppRoute.SuperApp -> NotPortedScreen(onNavigate)
+
+        // 插件系统整块在 :app：dex 加载、内置浏览器、本机文件与通知都是安卓专属，桌面端没有这一套。
+        AppRoute.Plugins -> NotPortedScreen(onNavigate)
+        is AppRoute.PluginDetail -> NotPortedScreen(onNavigate)
+        is AppRoute.PluginTools -> NotPortedScreen(onNavigate)
+        is AppRoute.PluginWeb -> NotPortedScreen(onNavigate)
+        is AppRoute.Plugin -> NotPortedScreen(onNavigate)
 
         // 其余路由显示「没搬过来」，不拿有数据的屏冒充。
         else -> NotPortedScreen(onNavigate)

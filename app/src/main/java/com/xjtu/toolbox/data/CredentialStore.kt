@@ -131,6 +131,10 @@ class CredentialStore(context: Context) {
         get() = settings.scheduleAttendanceBadge
         set(value) { settings.scheduleAttendanceBadge = value }
 
+    /** 进日程默认打开周视图（#610）。 */
+    val scheduleOpenWeekView: Boolean
+        get() = settings.scheduleOpenWeekView
+
     /**
      * 当前学期课表从哪个系统拉，取值见 `ScheduleSource.key`。
      *
@@ -168,30 +172,9 @@ class CredentialStore(context: Context) {
         set(value) { settings.networkMode = value }
 
     var updateChannel: String
-        get() {
-            migrateUpdateChannelIfNeeded()
-            return AppUpdater.normalizeChannel(appPrefs.getString(KEY_UPDATE_CHANNEL, CHANNEL_ALIYUN))
-        }
+        // 存过的 gitee / aliyun 等旧值由 normalizeChannel 落到默认渠道
+        get() = AppUpdater.normalizeChannel(appPrefs.getString(KEY_UPDATE_CHANNEL, null))
         set(value) { appPrefs.edit().putString(KEY_UPDATE_CHANNEL, AppUpdater.normalizeChannel(value)).apply() }
-
-    /**
-     * 老版本默认渠道是 gitee；升级后第一次读设置时把旧默认值迁到阿里云。
-     * 迁移只做一次，之后用户手动选 Gitee 不会被再次覆盖。
-     */
-    private fun migrateUpdateChannelIfNeeded() {
-        if (appPrefs.getBoolean(KEY_UPDATE_CHANNEL_MIGRATED, false)) return
-        val stored = appPrefs.getString(KEY_UPDATE_CHANNEL, null)?.trim()?.lowercase()
-        val migrated = when (stored) {
-            // 空值、旧默认 gitee、旧版 stable/beta 都视为「没有主动选过」。
-            null, "", AppUpdater.CHANNEL_GITEE, "stable", "beta", "gitee_latest" -> CHANNEL_ALIYUN
-            AppUpdater.CHANNEL_GITHUB, "github_latest" -> CHANNEL_GITHUB
-            else -> AppUpdater.normalizeChannel(stored)
-        }
-        appPrefs.edit()
-            .putString(KEY_UPDATE_CHANNEL, migrated)
-            .putBoolean(KEY_UPDATE_CHANNEL_MIGRATED, true)
-            .apply()
-    }
 
     /**
      * 是否接收预览版更新。预览包自身默认开（否则装了预览包的人收不到下一个预览）。
@@ -249,7 +232,6 @@ class CredentialStore(context: Context) {
         const val CURRENT_EULA_VERSION = 4
 
         private const val KEY_UPDATE_CHANNEL = "update_channel"
-        private const val KEY_UPDATE_CHANNEL_MIGRATED = "update_channel_migrated"
         private const val KEY_RECEIVE_PREVIEW = "receive_preview_updates"
         private const val KEY_LAST_RUN_VERSION = "last_run_version"
         private const val KEY_LAST_AUTO_UPDATE_CHECK_AT = "last_auto_update_check_at"
@@ -274,8 +256,5 @@ class CredentialStore(context: Context) {
         const val NETWORK_AUTO = SettingsStore.NETWORK_AUTO
         const val NETWORK_DIRECT = SettingsStore.NETWORK_DIRECT
         const val NETWORK_VPN = SettingsStore.NETWORK_VPN
-        const val CHANNEL_ALIYUN = AppUpdater.CHANNEL_ALIYUN
-        const val CHANNEL_GITEE = AppUpdater.CHANNEL_GITEE
-        const val CHANNEL_GITHUB = AppUpdater.CHANNEL_GITHUB
     }
 }

@@ -201,12 +201,6 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          # 与仓库根目录 feedback.properties 对应；未配置时反馈页只有 GitHub 外链
-          FEEDBACK_APP_ID: ${{ secrets.FEEDBACK_APP_ID }}
-          FEEDBACK_APP_SECRET: ${{ secrets.FEEDBACK_APP_SECRET }}
-          FEEDBACK_BASE_TOKEN: ${{ secrets.FEEDBACK_BASE_TOKEN }}
-          FEEDBACK_TABLE_SUBMIT: ${{ secrets.FEEDBACK_TABLE_SUBMIT }}
-          FEEDBACK_TABLE_REPLY: ${{ secrets.FEEDBACK_TABLE_REPLY }}
         run: >-
           ./gradlew :app:testReleaseUnitTest :app:assembleRelease
           -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false
@@ -307,7 +301,7 @@ jobs:
           OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
           OSS_PUBLIC_BASE: ${{ secrets.OSS_PUBLIC_BASE }}
-          GITHUB_REPO: yeliqin666/xjtu-toolbox-android
+          GITHUB_REPO: xjtu-dzhz/dzhz
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
@@ -391,6 +385,32 @@ jobs:
           # 不再从 runner 抽查公网 CDN：跨境访问几乎每次超时，SDK 校验已证明对象就位
           echo "OSS primary publish verified"
 
+      - name: Publish stable to Cloudflare R2
+        id: r2_publish
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE: ${{ secrets.R2_PUBLIC_BASE }}
+          OSS_PUBLIC_BASE: ${{ secrets.OSS_PUBLIC_BASE }}
+          GITHUB_REPO: xjtu-dzhz/dzhz
+        run: |
+          set -euo pipefail
+          if [ -n "${R2_ACCOUNT_ID:-}" ] && [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && [ -n "${R2_BUCKET:-}" ]; then
+            python3 -m pip install --quiet --disable-pip-version-check --timeout 30 --retries 3 boto3
+          fi
+          python3 .github/scripts/r2_publish.py stable \
+            --apk app/build/outputs/apk/release/app-release.apk \
+            --version "$VERSION" \
+            --version-code "$VERSION_CODE" \
+            --notes-file /tmp/release_body.md
+
       # 学期总结「关于岱宗盒子」那几页的线上数据；App 读不到就用源码里的快照。失败不影响发版。
       - name: Publish project story to OSS
         if: github.ref == 'refs/heads/main' && steps.oss_sdk.outcome == 'success'
@@ -433,6 +453,13 @@ jobs:
           git tag -d "$TAG" 2>/dev/null || true
           git push origin ":refs/tags/$TAG" 2>/dev/null || true
 
+      # artifact 只留 90 天，版本用得更久：mapping 压缩后（约 200MB → 13MB）随 Release 永久留档。
+      - name: Compress R8 mapping for release
+        if: github.ref == 'refs/heads/main'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gzip -9 -c app/build/outputs/mapping/release/mapping.txt > "mapping-$VERSION.txt.gz"
+
       - name: Create GitHub Release
         id: gh_release
         if: github.ref == 'refs/heads/main'
@@ -440,7 +467,9 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
-          files: app/build/outputs/apk/release/app-release.apk
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            mapping-${{ steps.version.outputs.version }}.txt.gz
           generate_release_notes: true
           make_latest: true
           prerelease: ${{ contains(steps.version.outputs.version, 'alpha') || contains(steps.version.outputs.version, 'beta') }}
@@ -538,11 +567,6 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          FEEDBACK_APP_ID: ${{ secrets.FEEDBACK_APP_ID }}
-          FEEDBACK_APP_SECRET: ${{ secrets.FEEDBACK_APP_SECRET }}
-          FEEDBACK_BASE_TOKEN: ${{ secrets.FEEDBACK_BASE_TOKEN }}
-          FEEDBACK_TABLE_SUBMIT: ${{ secrets.FEEDBACK_TABLE_SUBMIT }}
-          FEEDBACK_TABLE_REPLY: ${{ secrets.FEEDBACK_TABLE_REPLY }}
           # 本次算出的 beta 序号，作为 -PpreviewSuffix 传给 Gradle（两条路都用它）
           BETA: ${{ steps.preview.outputs.beta }}
         run: |
@@ -605,7 +629,7 @@ jobs:
           OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
           OSS_PUBLIC_BASE: ${{ secrets.OSS_PUBLIC_BASE }}
-          GITHUB_REPO: yeliqin666/xjtu-toolbox-android
+          GITHUB_REPO: xjtu-dzhz/dzhz
         run: |
           set -euo pipefail
           APK="xjtu-toolbox-$VERSION.apk"
@@ -673,6 +697,36 @@ jobs:
           print("preview manifest/APK ok:", remote["versionName"], remote["sha256"], remote["size"])
           PY
           echo "OSS preview publish verified"
+
+      - name: Publish preview to Cloudflare R2
+        id: r2_preview_publish
+        if: env.PUBLISH_PREVIEW == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          VERSION: ${{ steps.preview.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          TAG: ${{ steps.preview.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE: ${{ secrets.R2_PUBLIC_BASE }}
+          OSS_PUBLIC_BASE: ${{ secrets.OSS_PUBLIC_BASE }}
+          GITHUB_REPO: xjtu-dzhz/dzhz
+        run: |
+          set -euo pipefail
+          if [ -n "${R2_ACCOUNT_ID:-}" ] && [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && [ -n "${R2_BUCKET:-}" ]; then
+            python3 -m pip install --quiet --disable-pip-version-check --timeout 30 --retries 3 boto3
+          fi
+          python3 .github/scripts/r2_publish.py preview \
+            --apk "xjtu-toolbox-$VERSION.apk" \
+            --version "$VERSION" \
+            --version-code "$VERSION_CODE" \
+            --tag "$TAG" \
+            --commit "$COMMIT_SHA" \
+            --keep 5
 
       # 重跑同一版本会重新构建出字节不同的 APK：版本目录里的旧包若已被边缘缓存，清单里的
       # sha256 就对不上，客户端会报「安装包 SHA-256 校验失败」。清单本身不缓存，只需刷这个 APK。
@@ -747,6 +801,15 @@ jobs:
         if: env.PUBLISH_PREVIEW == 'true' && steps.oss_preview_publish.outcome != 'success'
         run: |
           echo "::error::OSS preview publish failed; GitHub pre-release fallback was published. Re-run the workflow to fix OSS."
+          exit 1
+
+      # R2 是客户端默认渠道，没传上去用户就收不到这一版
+      - name: Fail if R2 publish failed
+        if: >-
+          (github.ref == 'refs/heads/main' && steps.r2_publish.outcome != 'success') ||
+          (env.PUBLISH_PREVIEW == 'true' && steps.r2_preview_publish.outcome != 'success')
+        run: |
+          echo "::error::R2 publish failed; the default update channel still serves the previous version. Re-run the workflow to fix R2."
           exit 1
 
   # ── 正式版的桌面两端：安卓 Release 发出后再出包，挂到同一个 Release，不上 OSS ──
