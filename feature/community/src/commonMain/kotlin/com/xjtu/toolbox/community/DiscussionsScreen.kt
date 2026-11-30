@@ -311,9 +311,6 @@ val COMMUNITY_ORANGE = Color(0xFFBC4C00)
 /** 宿主提供的诊断信息（App 版本、机型、系统）；null = 这一端不提供，发帖页不出现相关入口（#463）。 */
 val LocalCommunityDiagnostics = androidx.compose.runtime.staticCompositionLocalOf<(() -> String)?> { null }
 
-/** 发这两类帖子时提示附诊断信息。 */
-private val DIAGNOSTIC_CATEGORIES = setOf("功能建议", "求助与反馈")
-
 private const val DIAGNOSTICS_HEADER = "> ### 诊断信息"
 
 internal fun hasDiagnostics(body: String): Boolean = body.lines().any { it.trim() == DIAGNOSTICS_HEADER }
@@ -352,7 +349,7 @@ fun DiscussionComposer(
     // 反馈类分类可附诊断信息（#463）；宿主没提供（桌面 / 网页）就不出现
     val diagnosticsSource = LocalCommunityDiagnostics.current
     val diagnostics = diagnosticsSource?.takeIf {
-        postable.firstOrNull { c -> c.id == state.categoryId }?.name in DIAGNOSTIC_CATEGORIES
+        state.categoryId in DiscussionSection.FEEDBACK.categoryIds && postable.any { c -> c.id == state.categoryId }
     }
     var askDiagnostics by remember { mutableStateOf(false) }
     // 「确定」后先把诊断信息写进正文，等正文更新到 state 里再发，免得发出去的还是旧正文

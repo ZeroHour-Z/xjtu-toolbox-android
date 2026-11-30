@@ -40,28 +40,26 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-// GitHub 的公开分类接口不返回所属分区，按仓库网页端的分类 slug 对照。
-enum class DiscussionSection(val title: String, internal val categorySlugs: List<String> = emptyList()) {
-    CHAT("闲聊", listOf("校园闲聊")),
-    ANNOUNCEMENTS("公告与自动管理", listOf("用户反馈", "通知公告")),
-    FEEDBACK("建议与反馈", listOf("功能建议", "求助与反馈")),
-    DEVELOPMENT("开发与维护", listOf("加入我们", "开发讨论")),
-    PLUGINS("插件分享", listOf("插件公告", "插件开发与发布", "插件请求")),
+// GitHub 的公开分类接口不返回所属分区，按仓库网页端对照；名字和 slug 会改，按分类 ID 认。
+enum class DiscussionSection(val title: String, internal val categoryIds: List<String> = emptyList()) {
+    CHAT("闲聊", listOf("DIC_kwDORTKuMs4DGRrg")), // 校园闲聊
+    ANNOUNCEMENTS("公告与自动管理", listOf("DIC_kwDORTKuMs4DL2Fk", ANNOUNCEMENT_CATEGORY_ID)), // 用户反馈、通知公告
+    FEEDBACK("建议与反馈", listOf("DIC_kwDORTKuMs4DGRrf", "DIC_kwDORTKuMs4DGBYQ")), // 功能建议、求助与反馈
+    DEVELOPMENT("开发与维护", listOf("DIC_kwDORTKuMs4DMHmN", "DIC_kwDORTKuMs4DMKO_")), // 加入我们、开发讨论
+    // 插件公告、插件开发与发布、插件请求
+    PLUGINS("插件分享", listOf("DIC_kwDORTKuMs4DMKQP", "DIC_kwDORTKuMs4DME9G", "DIC_kwDORTKuMs4DMKQO")),
     OTHER("其他分类"),
 }
 
 internal fun discussionSections(categories: List<GithubDiscussionCategory>): Map<DiscussionSection, List<GithubDiscussionCategory>> {
-    val knownSlugs = DiscussionSection.entries.flatMap { it.categorySlugs }.toSet()
-    val orderedCategories = categories.distinctBy { it.id }
-    val bySlug = orderedCategories.groupBy { category ->
-        category.slug.takeIf { it in knownSlugs } ?: category.name
-    }
+    val byId = categories.associateBy { it.id }
+    val knownIds = DiscussionSection.entries.flatMap { it.categoryIds }.toSet()
     return buildMap {
         for (section in DiscussionSection.entries) {
             val matches = if (section == DiscussionSection.OTHER) {
-                orderedCategories.filter { it.slug !in knownSlugs && it.name !in knownSlugs }
+                byId.values.filter { it.id !in knownIds }
             } else {
-                section.categorySlugs.flatMap { bySlug[it].orEmpty() }
+                section.categoryIds.mapNotNull { byId[it] }
             }
             if (matches.isNotEmpty()) put(section, matches)
         }

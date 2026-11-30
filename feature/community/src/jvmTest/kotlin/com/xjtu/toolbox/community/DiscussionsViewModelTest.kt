@@ -64,8 +64,10 @@ class DiscussionsViewModelTest {
     fun multipleSectionsSearchByNamesAndCategoryNarrowsWithoutLosingThem() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val repository = RenamingCategoryRepository().apply {
-            extra = listOf("校园闲聊", "功能建议", "求助与反馈").map { GithubDiscussionCategory(it, it, false, slug = it) }
+            extra = (DiscussionSection.CHAT.categoryIds + DiscussionSection.FEEDBACK.categoryIds)
+                .zip(listOf("校园闲聊", "功能建议", "求助与反馈")) { id, name -> GithubDiscussionCategory(id, name, false, slug = name) }
         }
+        val ideas = DiscussionSection.FEEDBACK.categoryIds.first()
         val viewModel = DiscussionsViewModel("fixture", "community", repository)
         try {
             runCurrent()
@@ -74,9 +76,9 @@ class DiscussionsViewModelTest {
             runCurrent()
             assertEquals(listOf("校园闲聊", "功能建议", "求助与反馈"), repository.queries.last().categoryNames)
 
-            viewModel.selectFilter("功能建议")
+            viewModel.selectFilter(ideas)
             runCurrent()
-            assertEquals(DiscussionQuery(categoryId = "功能建议"), repository.queries.last())
+            assertEquals(DiscussionQuery(categoryId = ideas), repository.queries.last())
             assertEquals(picked, viewModel.state.value.sections)
 
             viewModel.selectFilter(null)
@@ -87,7 +89,7 @@ class DiscussionsViewModelTest {
             runCurrent()
             assertEquals(DiscussionQuery(), repository.queries.last())
 
-            viewModel.selectFilter("功能建议")
+            viewModel.selectFilter(ideas)
             runCurrent()
             assertEquals(setOf(DiscussionSection.FEEDBACK), viewModel.state.value.sections)
         } finally {

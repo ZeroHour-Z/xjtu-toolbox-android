@@ -27,30 +27,20 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @OptIn(ExperimentalComposeUiApi::class)
 class CommunityNavigationJvmTest {
-    private val chat = category("campus", "校园闲聊")
-    private val notice = category("notice", "插件公告")
-    private val publish = category("publish", "插件开发与发布")
-    private val request = category("request", "插件请求")
-    private val help = category("help", "求助与反馈")
+    private val chat = category(DiscussionSection.CHAT.categoryIds[0], "校园闲聊")
+    private val notice = category(DiscussionSection.PLUGINS.categoryIds[0], "插件公告")
+    private val publish = category(DiscussionSection.PLUGINS.categoryIds[1], "插件开发与发布")
+    private val request = category(DiscussionSection.PLUGINS.categoryIds[2], "插件请求")
+    private val help = category(DiscussionSection.FEEDBACK.categoryIds[1], "求助与反馈")
 
     @Test
     fun sectionsFollowGitHubOrderAndRetainUnknownCategories() {
-        val renamedNotice = notice.copy(name = "插件通知")
+        val renamedNotice = notice.copy(name = "插件通知", slug = "plugin-notice")
         val unknown = category("new", "新分类")
         val sections = discussionSections(listOf(request, unknown, renamedNotice, chat, publish))
         assertEquals(listOf(DiscussionSection.CHAT, DiscussionSection.PLUGINS, DiscussionSection.OTHER), sections.keys.toList())
         assertEquals(listOf(renamedNotice, publish, request), sections[DiscussionSection.PLUGINS])
         assertEquals(listOf(unknown), sections[DiscussionSection.OTHER])
-    }
-
-    @Test
-    fun knownSlugTakesPriorityOverNameInAnEarlierSection() {
-        val conflictingName = request.copy(name = chat.name)
-        val nameFallback = chat.copy(slug = "unknown-slug")
-        val sections = discussionSections(listOf(conflictingName, nameFallback, publish))
-
-        assertEquals(listOf(nameFallback), sections[DiscussionSection.CHAT])
-        assertEquals(listOf(publish, conflictingName), sections[DiscussionSection.PLUGINS])
     }
 
     @Test
@@ -64,9 +54,11 @@ class CommunityNavigationJvmTest {
             val filter = mutableStateOf<String?>(null)
             val sections = mutableStateOf(emptySet<DiscussionSection>())
             val categories = listOf(
-                chat, category("user-feedback", "用户反馈"), category("announcement", "通知公告"),
-                category("ideas", "功能建议"), help, category("join", "加入我们"),
-                category("development", "开发讨论"), notice, publish, request,
+                chat, category(DiscussionSection.ANNOUNCEMENTS.categoryIds[0], "用户反馈"),
+                category(DiscussionSection.ANNOUNCEMENTS.categoryIds[1], "通知公告"),
+                category(DiscussionSection.FEEDBACK.categoryIds[0], "功能建议"), help,
+                category(DiscussionSection.DEVELOPMENT.categoryIds[0], "加入我们"),
+                category(DiscussionSection.DEVELOPMENT.categoryIds[1], "开发讨论"), notice, publish, request,
             )
             val posts = listOf(
                 post(help, "怎么查看新版社区"),
