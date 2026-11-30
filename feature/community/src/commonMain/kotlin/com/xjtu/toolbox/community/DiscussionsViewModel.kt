@@ -133,17 +133,22 @@ class DiscussionsViewModel(
 
     /** 选分类；还没选分区时顺带进入该分类所在的分区。 */
     fun selectFilter(categoryId: String?) {
-        if (mutable.value.filter == categoryId) return
-        refilter { state ->
-            val sections = state.sections.ifEmpty {
-                discussionSections(state.categories).filterValues { list -> list.any { it.id == categoryId } }.keys
-            }
-            state.copy(sections = sections, filter = categoryId)
+        val state = mutable.value
+        if (state.filter == categoryId) return
+        val sections = state.sections.ifEmpty {
+            discussionSections(state.categories).filterValues { list -> list.any { it.id == categoryId } }.keys
         }
+        navigate(state.copy(sections = sections, filter = categoryId))
     }
 
     fun selectSections(value: Set<DiscussionSection>) {
-        if (mutable.value.sections != value) refilter { it.copy(sections = value, filter = null) }
+        val state = mutable.value
+        if (state.sections != value) navigate(state.copy(sections = value, filter = null))
+    }
+
+    /** 查询没变（如勾满所有分区等于全部）就只换选中态，不重新加载。 */
+    private fun navigate(updated: DiscussionsUiState) {
+        if (updated.listQuery() != mutable.value.listQuery()) refilter { updated } else mutable.value = updated
     }
 
     fun selectState(value: DiscussionStateFilter) {
@@ -177,15 +182,10 @@ class DiscussionsViewModel(
                 val current = mutable.value
                 val filter = current.filter?.takeIf { id -> categories.any { it.id == id } }
                 val available = discussionSections(categories).keys
-                val updated = current.copy(
+                navigate(current.copy(
                     categories = categories, categoriesError = false, filter = filter,
                     sections = current.sections.filterTo(linkedSetOf()) { it in available },
-                )
-                if (updated.listQuery() != current.listQuery()) {
-                    refilter { updated }
-                } else {
-                    mutable.value = updated
-                }
+                ))
             }, onFailure = { mutable.update { it.copy(categoriesError = true) } })
         }
     }

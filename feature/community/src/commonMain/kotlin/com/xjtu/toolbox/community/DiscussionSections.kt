@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,9 +81,9 @@ internal fun DiscussionSectionSidebar(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        DiscussionSectionRow("全部讨论", sectionIcon(null), selected.isEmpty()) { onSelect(emptySet()) }
+        DiscussionSectionRow("全部讨论", sectionIcon(null), selected.isEmpty(), toggle = false) { onSelect(emptySet()) }
         for (section in sections) {
-            DiscussionSectionRow(section.title, sectionIcon(section), section in selected) { onSelect(selected.toggle(section)) }
+            DiscussionSectionRow(section.title, sectionIcon(section), section in selected, toggle = true) { onSelect(selected.toggle(section)) }
         }
         if (categoriesError) {
             TextLink(
@@ -93,7 +95,7 @@ internal fun DiscussionSectionSidebar(
     }
 }
 
-/** 手机顶栏的分区浮层：勾选时不收起，收起时一次应用。 */
+/** 手机顶栏的分区浮层：勾选分区时不收起，收起时一次应用；「全部讨论」点了就收起。 */
 @Composable
 internal fun DiscussionSectionMenu(
     sections: Set<DiscussionSection>,
@@ -104,15 +106,17 @@ internal fun DiscussionSectionMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(selected) }
+    // 收起那一帧才应用：点「全部讨论」时菜单先收起、后改草稿，只发一次
+    LaunchedEffect(expanded) { if (!expanded && draft != selected) onSelect(draft) }
     CouiIconMenu(
         expanded = expanded,
         onExpandedChange = {
-            if (it) draft = selected else if (expanded && draft != selected) onSelect(draft)
+            if (it) draft = selected
             expanded = it
         },
         icon = { Icon(Icons.Outlined.Menu, contentDescription = "打开社区分区", tint = MiuixTheme.colorScheme.onSurface) },
     ) {
-        check("全部讨论", draft.isEmpty(), icon = sectionIcon(null)) { draft = emptySet() }
+        option("全部讨论", selected = draft.isEmpty(), icon = sectionIcon(null)) { draft = emptySet() }
         for (section in sections) {
             check(section.title, section in draft, icon = sectionIcon(section)) { draft = draft.toggle(section) }
         }
@@ -133,13 +137,18 @@ private fun sectionIcon(section: DiscussionSection?): ImageVector = when (sectio
 }
 
 @Composable
-private fun DiscussionSectionRow(title: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+private fun DiscussionSectionRow(title: String, icon: ImageVector, selected: Boolean, toggle: Boolean, onClick: () -> Unit) {
     val colors = MiuixTheme.colorScheme
+    val interaction = if (toggle) {
+        Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+    } else {
+        Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+    }
     Row(
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
-            .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+            .then(interaction)
             .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),

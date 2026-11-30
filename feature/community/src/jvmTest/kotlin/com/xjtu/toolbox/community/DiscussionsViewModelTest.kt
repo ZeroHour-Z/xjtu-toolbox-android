@@ -89,6 +89,12 @@ class DiscussionsViewModelTest {
             runCurrent()
             assertEquals(DiscussionQuery(), repository.queries.last())
 
+            val loaded = repository.queries.size
+            viewModel.selectSections(picked + DiscussionSection.OTHER)
+            runCurrent()
+            assertEquals(loaded, repository.queries.size, "勾满所有分区等于全部，不重新加载")
+            viewModel.selectSections(emptySet())
+
             viewModel.selectFilter(ideas)
             runCurrent()
             assertEquals(setOf(DiscussionSection.FEEDBACK), viewModel.state.value.sections)

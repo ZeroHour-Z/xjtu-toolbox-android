@@ -156,7 +156,12 @@ class CommunityNavigationJvmTest {
                 assertEquals(setOf(DiscussionSection.CHAT), sections.value)
                 assertEquals(false, contains("校园闲聊"))
 
-                pick("全部讨论")
+                if (!wide) {
+                    click("打开社区分区")
+                    render()
+                }
+                click("全部讨论")
+                render()
                 assertEquals(emptySet(), sections.value)
             } finally {
                 scene.close()
