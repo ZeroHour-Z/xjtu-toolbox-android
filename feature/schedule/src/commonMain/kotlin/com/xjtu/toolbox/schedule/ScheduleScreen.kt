@@ -193,8 +193,12 @@ fun ScheduleScreen(
     val filteredMergedCourses = remember(mergedCourses, vm.startOfTerm, vm.holidayDates) {
         ScheduleCache.filterByHolidays(mergedCourses, vm.startOfTerm, vm.holidayDates)
     }
-    val pageWeeks = vm.totalWeeks.takeIf { it > 0 }
-        ?: filteredMergedCourses.maxOfOrNull { it.weekBits.length }?.takeIf { it > 0 }
+    // 考试周可能落在教务课表周数之外（考试周排在第 N+1 周），页数要能翻到那一周。
+    val pageWeeks = maxOf(
+        vm.totalWeeks,
+        filteredMergedCourses.maxOfOrNull { it.weekBits.length } ?: 0,
+        ExamSchedule.maxWeekOf(vm.exams, vm.startOfTerm),
+    ).takeIf { it > 0 }
         ?: TermWeeks.DEFAULT_TOTAL_WEEKS
     val allCourseNames = remember(filteredMergedCourses) {
         filteredMergedCourses.map { it.courseName }.distinct().sorted()
@@ -503,7 +507,10 @@ fun ScheduleScreen(
                                 totalWeeks = pageWeeks,
                                 selectedWeek = vm.currentWeek.takeUnless { vm.showAllWeeks },
                                 thisWeek = vm.realCurrentWeek.takeIf { viewingCurrentTerm && it in 1..pageWeeks },
-                                hasCourse = { week -> filteredMergedCourses.any { it.isInWeek(week) } },
+                                hasCourse = { week ->
+                                    filteredMergedCourses.any { it.isInWeek(week) } ||
+                                        ExamSchedule.hasExamInWeek(vm.exams, vm.startOfTerm, week)
+                                },
                                 onPickWeek = { week ->
                                     haptics.tick()
                                     vm.showAllWeeks = false
@@ -705,6 +712,7 @@ fun ScheduleScreen(
                                 ScheduleTabContent(
                                     host = host,
                                     courses = filteredMergedCourses,
+                                    exams = vm.exams,
                                     currentWeek = vm.currentWeek,
                                     totalWeeks = vm.totalWeeks,
                                     pageWeeks = pageWeeks,
@@ -715,6 +723,7 @@ fun ScheduleScreen(
                                     startOfTerm = vm.startOfTerm,
                                     currentTermCode = vm.currentTermCode,
                                     onWeekChange = { vm.currentWeek = it },
+                                    onOpenExamList = { showExamSheet = true },
                                     holidayDates = vm.holidayDates,
                                     customCourses = vm.customCourses,
                                     friendName = overlayFriend?.name,
@@ -977,6 +986,8 @@ private fun ScheduleTabContent(
     showAllWeeks: Boolean, weekNote: String? = null,
     realCurrentWeek: Int = 0, selectedTermCode: String = "", startOfTerm: LocalDate? = null, currentTermCode: String = "",
     onWeekChange: (Int) -> Unit,
+    exams: List<ExamItem> = emptyList(),
+    onOpenExamList: () -> Unit = {},
     customCourses: List<CustomCourse> = emptyList(),
     holidayDates: Map<LocalDate, String> = emptyMap(),
     /** 叠加对比的好友：null = 不叠。[friendCourses] 已按学期和节假日筛过。 */
@@ -1004,6 +1015,7 @@ private fun ScheduleTabContent(
     val allNames = remember(courses) { courses.map { it.courseName }.distinct().sorted() }
     var selectedCourse by remember { mutableStateOf<CourseItem?>(null) }
     var selectedOccurrence by remember { mutableStateOf<Occurrence?>(null) }
+    var selectedExam by remember { mutableStateOf<ExamItem?>(null) }
     // PR T：这是独立于 ScheduleScreen 的私有 Composable，haptics 不能从外层直接闭包过来，本地再取一份。
     val haptics = com.xjtu.toolbox.ui.rememberHaptics()
     /** 两个点击入口共用：宽屏交给右栏，窄屏落回本地状态。 */
@@ -1036,6 +1048,7 @@ private fun ScheduleTabContent(
     val attendanceColors = SemanticColors.current
     val neutralAttendanceColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
     fun badgeOf(slot: com.xjtu.toolbox.schedule.ScheduleSlot, week: Int): com.xjtu.toolbox.schedule.SlotMark? {
+        if ((slot as? CourseItem)?.isExam == true) return null
         val idx = attendanceMarks ?: return null
         return when (idx.statusOf(week, slot.slotDayOfWeek, slot.slotStartSection)) {
             com.xjtu.toolbox.attendance.WaterType.ABSENCE -> com.xjtu.toolbox.schedule.SlotMark(attendanceColors.danger.foreground)
@@ -1080,7 +1093,11 @@ private fun ScheduleTabContent(
         // 判的是 courses（含自定义日程）而不是 totalWeeks：后者只数教务课表，
         // 教务为空时用户自己加的日程也会被这一句挡住，加了等于没加。
         // 知道开学日期时照样按周翻：系统日历的日程要按周画上去（#462），没课的周由下面的「这周没课」兜底。
-        if (courses.isEmpty() && (startOfTerm == null || showAllWeeks)) {
+        // 总览里的考试块：按周拼好，weekBits 标出是哪一周
+        val termExam = remember(exams, startOfTerm) { ExamSchedule.termExams(exams, startOfTerm) }
+        val nothingToShow = courses.isEmpty() &&
+            (if (showAllWeeks) termExam.slots.isEmpty() else exams.isEmpty() && startOfTerm == null)
+        if (nothingToShow) {
             // 空状态也要能下拉刷新（副文案就是这么引导的）：PullToRefresh 的拖动量
             // 全靠嵌套滚动分发，内容不满一屏又没有滚动容器时手势根本传不到它，
             // 垫一层 verticalScroll 只为建立滚动链，内容没有可滚的距离、视觉无变化。
@@ -1140,8 +1157,21 @@ private fun ScheduleTabContent(
                     val weekCal = remember(weekEvents, weekDates, weekN) {
                         weekDates?.let { weekCalendar(it, weekN, weekEvents) } ?: WeekCalendar(emptyList(), emptyMap())
                     }
-                    val weekSlots = remember(weekCourses, weekCal) { weekCourses + weekCal.slots }
-                    if (weekSlots.isEmpty() && weekFriend.isEmpty() && weekCal.allDay.isEmpty()) {
+                    val weekExam = remember(exams, weekDates, weekN) {
+                        weekDates?.let { ExamSchedule.weekExams(it, weekN, exams) }
+                            ?: WeekExams(emptyList(), emptyMap(), emptyMap())
+                    }
+                    val weekAllDay = remember(weekCal.allDay, weekExam.allDay) {
+                        if (weekExam.allDay.isEmpty()) weekCal.allDay
+                        else if (weekCal.allDay.isEmpty()) weekExam.allDay
+                        else buildMap {
+                            (weekCal.allDay.keys + weekExam.allDay.keys).forEach { day ->
+                                put(day, weekExam.allDay[day].orEmpty() + weekCal.allDay[day].orEmpty())
+                            }
+                        }
+                    }
+                    val weekSlots = remember(weekCourses, weekCal, weekExam) { weekCourses + weekCal.slots + weekExam.slots }
+                    if (weekSlots.isEmpty() && weekFriend.isEmpty() && weekAllDay.isEmpty()) {
                         val emptyScroll = rememberScrollState()
                         com.xjtu.toolbox.ui.glass.ReportScrollPosition(emptyScroll)
                         EmptyState(
@@ -1156,7 +1186,7 @@ private fun ScheduleTabContent(
                             isCurrentWeek = (weekN == realCurrentWeek && selectedTermCode == currentTermCode),
                             weekDates = weekDates,
                             holidayNames = holidayDates,
-                            allDayEvents = weekCal.allDay,
+                            allDayEvents = weekAllDay,
                             bottomPadding = bottomPadding,
                             topPadding = gridTopPadding,
                             slotBadge = { badgeOf(it, weekN) },
@@ -1166,6 +1196,11 @@ private fun ScheduleTabContent(
                             },
                             onSlotClick = { item ->
                                 val course = item as? CourseItem ?: return@ScheduleGrid
+                                // 考试条目：弹出考试详情卡片，不走课程详情或自定义日程编辑
+                                if (course.isExam) {
+                                    weekExam.slotToExam[course.courseCode]?.let { selectedExam = it }
+                                    return@ScheduleGrid
+                                }
                                 // 系统日历条目不是课：报一下时间地点就行，改要去日历 App
                                 if (course.courseCode.startsWith(SYSTEM_CALENDAR_CODE_PREFIX)) {
                                     val time = formatMinute(course.startMinuteOfDay) + "–" + formatMinute(course.endMinuteOfDay)
@@ -1188,13 +1223,18 @@ private fun ScheduleTabContent(
                 }
             }
         } else {
+            val overviewSlots = remember(courses, termExam) { courses + termExam.slots }
             ScheduleGrid(
-                courses, allNames,
+                overviewSlots, allNames,
                 showWeeks = true,
                 bottomPadding = bottomPadding,
                         topPadding = gridTopPadding,
                 onSlotClick = { item ->
                     val course = item as? CourseItem ?: return@ScheduleGrid
+                    if (course.isExam) {
+                        termExam.slotToExam[course.courseCode]?.let { selectedExam = it }
+                        return@ScheduleGrid
+                    }
                     val customEntity = customCourses.find { it.toCourseItem().courseCode == course.courseCode }
                     if (customEntity != null) onEditCustomCourse(customEntity)
                     else {
@@ -1223,6 +1263,39 @@ private fun ScheduleTabContent(
             onRequestTextbooks = onRequestTextbooks,
             onNavigate = onNavigate,
         )
+    }
+
+    // 考试详情弹窗（从周视图点击考试格子弹出）
+    selectedExam?.let { exam ->
+        val closeExam = { selectedExam = null }
+        BackHandler(enabled = true) { closeExam() }
+        OverlayBottomSheet(
+            show = true,
+            title = "考试安排",
+            onDismissRequest = closeExam,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 4.dp, bottom = 16.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ExamCard(exam)
+                if (exams.size > 1) {
+                    TextButton(
+                        text = "查看全部考试",
+                        onClick = {
+                            closeExam()
+                            onOpenExamList()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = com.xjtu.toolbox.ui.components.appTonalTextButtonColors(),
+                    )
+                }
+            }
+        }
     }
 }
 
