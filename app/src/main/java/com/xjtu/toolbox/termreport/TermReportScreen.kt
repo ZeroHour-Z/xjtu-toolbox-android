@@ -144,7 +144,12 @@ fun TermReportScreen(onBack: () -> Unit, onAskAgent: (AgentForward) -> Unit, onN
         error = null
         showJob = scope.launch {
             try {
-                val term = resolve() ?: run { error = "没找到这个学期"; return@launch }
+                val term = resolve() ?: run {
+                    error = "没找到这个学期"
+                    // 查看器（刷新路径）里没有错误位：至少给一句提示，别只让转圈停下
+                    showBriefMessage("没找到这个学期，暂时无法刷新")
+                    return@launch
+                }
                 val filler = TermDataFill(context, term)
                 val plan = filler.plan()
                 if (plan.isNotEmpty()) {

@@ -432,7 +432,7 @@ fun TermReport.toHtml(topInsetPx: Int = 84, bottomInsetPx: Int = 52): String {
 <body>
 <div class="pbar"><b id="pfill"></b></div>
 <main id="deck">${slides.joinToString("")}</main>
-<button id="pnav" class="pnav" type="button" aria-label="章节目录"><span id="pidx">1 / ${slides.size}</span><span class="ptoc" id="ptoc">封面</span></button>
+<button id="pnav" class="pnav" type="button" aria-label="章节目录" aria-controls="drawer" aria-expanded="false"><span id="pidx">1 / ${slides.size}</span><span class="ptoc" id="ptoc">封面</span></button>
 <div id="drawer" class="drawer" aria-hidden="true"><div class="dpanel"><div class="dhead"><span>章节目录</span><button id="dclose" type="button">关闭</button></div><div id="dlist" class="dlist"></div></div></div>
 <div id="wm" class="wm">${esc(termName)} · 岱宗盒子 学期总结</div>
 <script>$JS</script></body></html>"""
@@ -1064,7 +1064,7 @@ section.on .stars .ln{stroke-dashoffset:0}
 .hbar{margin:7px 0}.sec{margin:10px 0 2px}.quote{margin:10px 0 6px}
 }
 @media (max-height:740px){
-section{padding-top:max(env(safe-area-inset-top),48px);padding-bottom:max(env(safe-area-inset-bottom),28px)}
+section{padding-top:max(env(safe-area-inset-top),var(--safe-top,48px));padding-bottom:max(env(safe-area-inset-bottom),var(--safe-bottom,28px))}
 .art{width:124px;height:93px}.hero{margin:0}
 .tiles{gap:8px;margin:8px 0}.tile{padding:8px 10px;gap:8px}.tile .ic{width:18px;height:18px}
 .quote{margin:8px 0 6px;padding:11px 14px 11px 18px;font-size:15px}
@@ -1115,13 +1115,22 @@ s.classList.add('on');s.querySelectorAll('[data-count]').forEach(countUp);});},{
 secs.forEach(function(s,i){io.observe(s);
 if(dlist){var b=document.createElement('button');b.type='button';b.className='ditem';
 b.innerHTML='<em>'+(i+1)+'</em><span>'+(s.dataset.toc||('第'+(i+1)+'页'))+'</span>';
-b.onclick=function(){drawer.classList.remove('open');s.scrollIntoView({behavior:'smooth'});};
+b.onclick=function(){setDrawer(false);s.scrollIntoView({behavior:'smooth'});};
 dlist.appendChild(b);}});
 if(secs.length)setActive(0);
 var pnav=document.getElementById('pnav'),dclose=document.getElementById('dclose');
-if(pnav&&drawer)pnav.onclick=function(){drawer.classList.add('open');};
-if(dclose&&drawer)dclose.onclick=function(){drawer.classList.remove('open');};
-if(drawer)drawer.onclick=function(e){if(e.target===drawer)drawer.classList.remove('open');};
-window.__setShareMode=function(on){document.body.classList.toggle('sharing',!!on);if(drawer)drawer.classList.remove('open');};
+function setDrawer(open){
+  if(!drawer)return;
+  drawer.classList.toggle('open',open);
+  drawer.setAttribute('aria-hidden',open?'false':'true');
+  if(pnav)pnav.setAttribute('aria-expanded',open?'true':'false');
+  if(open){var first=dlist&&dlist.querySelector('button');if(first)first.focus();}
+  else if(pnav)pnav.focus();
+}
+if(pnav&&drawer)pnav.onclick=function(){setDrawer(true);};
+if(dclose&&drawer)dclose.onclick=function(){setDrawer(false);};
+if(drawer)drawer.onclick=function(e){if(e.target===drawer)setDrawer(false);};
+if(drawer)document.addEventListener('keydown',function(e){if(e.key==='Escape'&&drawer.classList.contains('open'))setDrawer(false);});
+window.__setShareMode=function(on){document.body.classList.toggle('sharing',!!on);setDrawer(false);};
 window.__scrollToPoster=function(){var p=document.getElementById('poster-slide');if(p){p.scrollIntoView({behavior:'smooth'});return true;}return false;};
 """

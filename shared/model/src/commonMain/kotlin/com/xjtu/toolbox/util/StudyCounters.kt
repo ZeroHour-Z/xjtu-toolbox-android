@@ -42,13 +42,17 @@ object LmsSubmitLog {
 
     fun all(account: String? = AccountContext.activeAccountId): List<LmsSubmitRecord> = read(account).values.toList()
 
-    private fun read(account: String?): Map<String, LmsSubmitRecord> {
+    private fun read(account: String?): Map<String, LmsSubmitRecord> = synchronizedBlock(lock) {
         val scoped = store(account).getString(KEY)
         if (!scoped.isNullOrBlank()) {
-            return runCatching { AppJson.decodeFromString<Map<String, LmsSubmitRecord>>(scoped) }.getOrDefault(emptyMap())
+            return@synchronizedBlock runCatching { AppJson.decodeFromString<Map<String, LmsSubmitRecord>>(scoped) }.getOrDefault(emptyMap())
         }
-        // 兼容老版本未按账号分仓时攒下的记录
-        val legacy = legacyStore.getString(KEY) ?: return emptyMap()
-        return runCatching { AppJson.decodeFromString<Map<String, LmsSubmitRecord>>(legacy) }.getOrDefault(emptyMap())
+        // 兼容老版本未按账号分仓时攒下的记录：与迁移在同一把锁里完成，迁完把旧仓清空，
+        // 否则下一个账号（自己仓还空着）会再次回退读到同一批记录，等于跨账号串数据
+        val legacy = legacyStore.getString(KEY) ?: return@synchronizedBlock emptyMap()
+        val migrated = runCatching { AppJson.decodeFromString<Map<String, LmsSubmitRecord>>(legacy) }.getOrDefault(emptyMap())
+        if (migrated.isNotEmpty()) store(account).putString(KEY, AppJson.encodeToString(migrated))
+        legacyStore.remove(KEY)
+        migrated
     }
 }

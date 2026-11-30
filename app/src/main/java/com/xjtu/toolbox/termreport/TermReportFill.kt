@@ -177,9 +177,27 @@ internal class TermDataFill(private val context: Context, private val term: Know
                 val api = FitnessApi(site)
                 val years = orderedFitnessYears(api.years())
                 val matched = years.filter { matchesAcademicYear(it.name, term.code) }
+                var failed = false
                 val picked = matched.firstNotNullOfOrNull { y ->
-                    runCatching { api.score(y.yearNum) }.getOrNull()?.takeIf { it.hasResults() }?.let { y.name to it }
-                } ?: return@withContext FillState.UNAVAILABLE to "这学年没有体测成绩"
+                    val score = try {
+                        api.score(y.yearNum)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                        null
+                    }
+                    score?.takeIf { it.hasResults() }?.let { y.name to it }
+                }
+                if (picked == null) {
+                    // 网络失败 / 超时不能当成「这学年没有体测成绩」：UNAVAILABLE 会被记进
+                    // `unavailableStore`，这一项之后就不再重试了（成绩晚些发布也一样要能再拉）
+                    return@withContext if (failed) {
+                        FillState.FAILED to "体测成绩拉取失败，稍后重试"
+                    } else {
+                        FillState.UNAVAILABLE to "这学年没有体测成绩"
+                    }
+                }
                 val stat = fitnessHomeStat(picked.first, picked.second)
                 val summary = listOfNotNull(stat.value.ifBlank { null }, stat.detail?.ifBlank { null }).joinToString(" · ")
                 if (summary.isNotBlank()) cache.write(fitnessKey(term.code), summary)
