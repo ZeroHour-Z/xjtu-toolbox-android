@@ -1,52 +1,47 @@
 package com.xjtu.toolbox.community
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.xjtu.toolbox.ui.components.TextLink
+import com.xjtu.toolbox.ui.glass.CouiIconMenu
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // GitHub 的公开分类接口不返回所属分区，按仓库网页端的分类 slug 对照。
-internal enum class DiscussionSection(val title: String, val categorySlugs: List<String> = emptyList()) {
+enum class DiscussionSection(val title: String, internal val categorySlugs: List<String> = emptyList()) {
     CHAT("闲聊", listOf("校园闲聊")),
     ANNOUNCEMENTS("公告与自动管理", listOf("用户反馈", "通知公告")),
     FEEDBACK("建议与反馈", listOf("功能建议", "求助与反馈")),
@@ -76,19 +71,19 @@ internal fun discussionSections(categories: List<GithubDiscussionCategory>): Map
 @Composable
 internal fun DiscussionSectionSidebar(
     sections: Set<DiscussionSection>,
-    selected: DiscussionSection?,
+    selected: Set<DiscussionSection>,
     categoriesError: Boolean,
-    onSelect: (DiscussionSection?) -> Unit,
+    onSelect: (Set<DiscussionSection>) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.verticalScroll(rememberScrollState()).padding(8.dp).selectableGroup(),
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        DiscussionSectionRow("全部讨论", sectionIcon(null), selected == null) { onSelect(null) }
+        DiscussionSectionRow("全部讨论", sectionIcon(null), selected.isEmpty()) { onSelect(emptySet()) }
         for (section in sections) {
-            DiscussionSectionRow(section.title, sectionIcon(section), selected == section) { onSelect(section) }
+            DiscussionSectionRow(section.title, sectionIcon(section), section in selected) { onSelect(selected.toggle(section)) }
         }
         if (categoriesError) {
             TextLink(
@@ -99,6 +94,35 @@ internal fun DiscussionSectionSidebar(
         }
     }
 }
+
+/** 手机顶栏的分区浮层：勾选时不收起，收起时一次应用。 */
+@Composable
+internal fun DiscussionSectionMenu(
+    sections: Set<DiscussionSection>,
+    selected: Set<DiscussionSection>,
+    categoriesError: Boolean,
+    onSelect: (Set<DiscussionSection>) -> Unit,
+    onRetry: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(selected) }
+    CouiIconMenu(
+        expanded = expanded,
+        onExpandedChange = {
+            if (it) draft = selected else if (expanded && draft != selected) onSelect(draft)
+            expanded = it
+        },
+        icon = { Icon(Icons.Outlined.Menu, contentDescription = "打开社区分区", tint = MiuixTheme.colorScheme.onSurface) },
+    ) {
+        check("全部讨论", draft.isEmpty(), icon = sectionIcon(null)) { draft = emptySet() }
+        for (section in sections) {
+            check(section.title, section in draft, icon = sectionIcon(section)) { draft = draft.toggle(section) }
+        }
+        if (categoriesError) option("分类加载失败，点此重试", onClick = onRetry)
+    }
+}
+
+private fun Set<DiscussionSection>.toggle(section: DiscussionSection) = if (section in this) this - section else this + section
 
 private fun sectionIcon(section: DiscussionSection?): ImageVector = when (section) {
     null -> Icons.Outlined.Forum
@@ -117,7 +141,7 @@ private fun DiscussionSectionRow(title: String, icon: ImageVector, selected: Boo
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
             .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -135,29 +159,5 @@ private fun DiscussionSectionRow(title: String, icon: ImageVector, selected: Boo
             style = MiuixTheme.textStyles.body2,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
-    }
-}
-
-@Composable
-internal fun DiscussionSectionDrawer(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f))) {
-            Box(Modifier.matchParentSize().clearAndSetSemantics {}.clickable(onClick = onDismiss))
-            Column(
-                Modifier.align(Alignment.CenterStart).widthIn(max = 280.dp)
-                    .fillMaxWidth().fillMaxHeight().clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
-                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 1f)).systemBarsPadding(),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("社区分区", style = MiuixTheme.textStyles.title3, color = MiuixTheme.colorScheme.onSurface)
-                    CommunityBarAction(Icons.Default.Close, "关闭分区侧栏", onClick = onDismiss)
-                }
-                content()
-            }
-        }
     }
 }

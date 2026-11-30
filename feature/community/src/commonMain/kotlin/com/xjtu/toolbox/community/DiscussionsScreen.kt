@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,6 +64,7 @@ fun DiscussionsScreen(
     onCreate: () -> Unit,
     onOpen: (GithubDiscussion) -> Unit,
     onFilter: (String?) -> Unit,
+    onSections: (Set<DiscussionSection>) -> Unit,
     onRetryCategories: () -> Unit,
     onState: (DiscussionStateFilter) -> Unit,
     onSort: (DiscussionSort) -> Unit,
@@ -75,16 +74,10 @@ fun DiscussionsScreen(
     onAccount: () -> Unit,
     onFeedback: (() -> Unit)? = null,
 ) {
-    val listState = key(state.filter) { rememberLazyListState() }
+    val listState = key(state.sections, state.filter) { rememberLazyListState() }
     val sections = remember(state.categories) { discussionSections(state.categories) }
-    val selectedSection = sections.entries.firstOrNull { (_, categories) ->
-        categories.any { it.id == state.filter }
-    }?.key
-    val sectionCategories = sections[selectedSection].orEmpty()
-    var showSections by rememberSaveable { mutableStateOf(false) }
-    fun selectSection(section: DiscussionSection?) {
-        showSections = false
-        if (section != selectedSection) onFilter(sections[section]?.firstOrNull()?.id)
+    val chips = remember(sections, state.sections) {
+        sections.filterKeys { state.sections.isEmpty() || it in state.sections }.values.flatten()
     }
     // 顶部的刷新圈只跟用户下拉触发的那一次走，滑到底翻页时不转
     var pulling by remember { mutableStateOf(false) }
@@ -107,7 +100,6 @@ fun DiscussionsScreen(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
-        LaunchedEffect(wide) { if (wide) showSections = false }
         CommunityPage(
             title = "社区",
             onBack = onBack,
@@ -118,7 +110,7 @@ fun DiscussionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!wide) {
-                        CommunityBarAction(Icons.Outlined.Menu, "打开社区分区") { showSections = true }
+                        DiscussionSectionMenu(sections.keys, state.sections, state.categoriesError, onSections, onRetryCategories)
                     }
                     Box {
                         com.xjtu.toolbox.ui.glass.CouiIconMenu(
@@ -158,7 +150,7 @@ fun DiscussionsScreen(
             Row(Modifier.fillMaxSize()) {
                 if (wide) {
                     DiscussionSectionSidebar(
-                        sections.keys, selectedSection, state.categoriesError, ::selectSection, onRetryCategories,
+                        sections.keys, state.sections, state.categoriesError, onSections, onRetryCategories,
                         modifier = Modifier.width(196.dp).fillMaxHeight().padding(top = top),
                     )
                     VerticalDivider(modifier = Modifier.fillMaxHeight().padding(top = top))
@@ -177,13 +169,13 @@ fun DiscussionsScreen(
                         contentPadding = tabContentPadding(PaddingValues(start = 12.dp, end = 12.dp, top = top + 8.dp, bottom = 96.dp)),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (sectionCategories.size > 1) item(key = "filters") {
-                            val names = sectionCategories.associate { it.id to it.name }
+                        if (chips.size > 1) item(key = "filters") {
+                            val names = chips.associate { it.id to it.name }
                             AppChipTabRow(
-                                options = sectionCategories.map { it.id },
+                                options = listOf("") + names.keys,
                                 selected = state.filter.orEmpty(),
-                                onSelect = onFilter,
-                                label = names::getValue,
+                                onSelect = { onFilter(it.ifEmpty { null }) },
+                                label = { names[it] ?: "全部" },
                                 bleed = 12.dp,
                             )
                         }
@@ -196,7 +188,7 @@ fun DiscussionsScreen(
                                 ErrorState("帖子加载失败，检查网络后重试", onRetry = onRefresh, modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp))
                             }
                             state.items.isEmpty() -> item(key = "empty") {
-                                val filtering = state.filter != null || state.author != null || state.stateFilter != DiscussionStateFilter.OPEN
+                                val filtering = state.sections.isNotEmpty() || state.filter != null || state.author != null || state.stateFilter != DiscussionStateFilter.OPEN
                                 EmptyState(
                                     if (filtering) "没有符合条件的帖子" else "还没有帖子",
                                     if (filtering) "换个筛选条件试试" else "点右下角的 + 发第一帖",
@@ -222,11 +214,6 @@ fun DiscussionsScreen(
                         }
                     }
                 }
-            }
-        }
-        if (!wide && showSections) {
-            DiscussionSectionDrawer(onDismiss = { showSections = false }) {
-                DiscussionSectionSidebar(sections.keys, selectedSection, state.categoriesError, ::selectSection, onRetryCategories)
             }
         }
     }

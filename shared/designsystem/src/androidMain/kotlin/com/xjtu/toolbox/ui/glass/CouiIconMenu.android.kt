@@ -45,8 +45,8 @@ actual fun CouiIconMenu(
             onDismissRequest = { onExpandedChange(false) },
             items = items,
             onItemClick = { item ->
-                // 先收起再执行：菜单项自己的 onclick 里不用再写关闭
-                onExpandedChange(false)
+                // 先收起再执行：菜单项自己的 onclick 里不用再写关闭；多选项留着菜单
+                if (item.checked == null) onExpandedChange(false)
                 item.value.invoke()
             },
             anchor = anchor,
@@ -71,6 +71,7 @@ private fun List<CouiMenuEntry>.toCouiMenuItems(): List<CouiMenuItem<() -> Unit>
                     icon = entry.icon,
                     selected = entry.selected,
                     enabled = entry.enabled,
+                    checked = entry.checked,
                     dividerBefore = dividerBefore,
                 )
                 dividerBefore = false

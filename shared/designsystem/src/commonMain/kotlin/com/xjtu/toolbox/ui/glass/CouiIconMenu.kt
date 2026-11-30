@@ -13,12 +13,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
  * 在 Android 上会超出 COUI 的两级约束，实际映射时深层子菜单会退化成不可点的叶子项。
  */
 sealed interface CouiMenuEntry {
-    /** 普通菜单项；[selected] 是「当前这一项被选中」的单选态，[enabled] 为 false 时不可点。 */
+    /**
+     * 普通菜单项；[selected] 是「当前这一项被选中」的单选态，[enabled] 为 false 时不可点。
+     * [checked] 非空是多选项，点了不收起菜单。
+     */
     data class Option(
         val text: String,
         val selected: Boolean = false,
         val enabled: Boolean = true,
         val icon: ImageVector? = null,
+        val checked: Boolean? = null,
         val onClick: () -> Unit,
     ) : CouiMenuEntry
 
@@ -58,6 +62,11 @@ class CouiMenuScope internal constructor() {
             icon = icon,
             onClick = onClick,
         )
+    }
+
+    /** 多选项，点了不收起菜单；只放在一级菜单里。 */
+    fun check(text: String, checked: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
+        entries += CouiMenuEntry.Option(text = text, icon = icon, checked = checked, onClick = onClick)
     }
 
     /** 二级菜单，最多两级。[summary] 非空时和 [title] 一起显示。 */

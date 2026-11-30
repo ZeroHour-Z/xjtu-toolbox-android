@@ -25,7 +25,9 @@ data class DiscussionsUiState(
     val title: String = "",
     val body: String = "",
     val categoryId: String? = null,
-    /** 列表按哪个分类筛选，null 为全部。 */
+    /** 选中的分区，空为全部讨论。 */
+    val sections: Set<DiscussionSection> = emptySet(),
+    /** 在所选分区里再按哪个分类筛选，null 为不限。 */
     val filter: String? = null,
     val stateFilter: DiscussionStateFilter = DiscussionStateFilter.OPEN,
     val sort: DiscussionSort = DiscussionSort.UPDATED,
@@ -37,7 +39,15 @@ data class DiscussionsUiState(
     val submitMessage: String? = null,
     val composing: Boolean = false,
     val created: GithubDiscussion? = null
-)
+) {
+    /** 列表限定在哪些分类里，空为不限。 */
+    internal fun scope(): List<GithubDiscussionCategory> {
+        if (filter != null) return categories.filter { it.id == filter }
+        if (sections.isEmpty()) return emptyList()
+        val selected = discussionSections(categories).filterKeys { it in sections }.values.flatten()
+        return if (selected.size == categories.distinctBy { it.id }.size) emptyList() else selected
+    }
+}
 
 class DiscussionsViewModel(
     private val owner: String,
@@ -84,14 +94,18 @@ class DiscussionsViewModel(
         saveDraft()
     }
 
-    private fun DiscussionsUiState.listQuery() = DiscussionQuery(
-        categoryId = filter,
-        // 普通列表按 ID 查询，只有作者搜索使用分类名称。
-        categoryName = if (author != null) categories.firstOrNull { it.id == filter }?.name else null,
-        state = stateFilter,
-        sort = sort,
-        author = author,
-    )
+    private fun DiscussionsUiState.listQuery(): DiscussionQuery {
+        val scope = scope()
+        // 单个分类的普通列表按 ID 查，按作者或多个分类查要走搜索，用分类名称
+        val search = author != null || scope.size > 1
+        return DiscussionQuery(
+            categoryId = scope.singleOrNull()?.id?.takeUnless { search },
+            categoryNames = if (search) scope.map { it.name } else emptyList(),
+            state = stateFilter,
+            sort = sort,
+            author = author,
+        )
+    }
 
     fun load(more: Boolean = false) {
         val current = mutable.value
@@ -117,8 +131,19 @@ class DiscussionsViewModel(
         load()
     }
 
+    /** 选分类；还没选分区时顺带进入该分类所在的分区。 */
     fun selectFilter(categoryId: String?) {
-        if (mutable.value.filter != categoryId) refilter { it.copy(filter = categoryId) }
+        if (mutable.value.filter == categoryId) return
+        refilter { state ->
+            val sections = state.sections.ifEmpty {
+                discussionSections(state.categories).filterValues { list -> list.any { it.id == categoryId } }.keys
+            }
+            state.copy(sections = sections, filter = categoryId)
+        }
+    }
+
+    fun selectSections(value: Set<DiscussionSection>) {
+        if (mutable.value.sections != value) refilter { it.copy(sections = value, filter = null) }
     }
 
     fun selectState(value: DiscussionStateFilter) {
@@ -151,7 +176,11 @@ class DiscussionsViewModel(
             result.fold(onSuccess = { categories ->
                 val current = mutable.value
                 val filter = current.filter?.takeIf { id -> categories.any { it.id == id } }
-                val updated = current.copy(categories = categories, categoriesError = false, filter = filter)
+                val available = discussionSections(categories).keys
+                val updated = current.copy(
+                    categories = categories, categoriesError = false, filter = filter,
+                    sections = current.sections.filterTo(linkedSetOf()) { it in available },
+                )
                 if (updated.listQuery() != current.listQuery()) {
                     refilter { updated }
                 } else {
@@ -182,7 +211,8 @@ class DiscussionsViewModel(
             if (!isActive) return@launch
             result.fold(onSuccess = { created ->
                 mutable.update { state ->
-                    val items = if (state.filter == null || state.filter == created.category.id) {
+                    val scope = state.scope()
+                    val items = if (scope.isEmpty() || scope.any { it.id == created.category.id }) {
                         val (pinned, rest) = state.items.partition(GithubDiscussion::pinned)
                         pinned + created + rest
                     } else {

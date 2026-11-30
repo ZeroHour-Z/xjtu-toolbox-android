@@ -60,6 +60,42 @@ class DiscussionsViewModelTest {
         }
     }
 
+    @Test
+    fun multipleSectionsSearchByNamesAndCategoryNarrowsWithoutLosingThem() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val repository = RenamingCategoryRepository().apply {
+            extra = listOf("校园闲聊", "功能建议", "求助与反馈").map { GithubDiscussionCategory(it, it, false, slug = it) }
+        }
+        val viewModel = DiscussionsViewModel("fixture", "community", repository)
+        try {
+            runCurrent()
+            val picked = setOf(DiscussionSection.CHAT, DiscussionSection.FEEDBACK)
+            viewModel.selectSections(picked)
+            runCurrent()
+            assertEquals(listOf("校园闲聊", "功能建议", "求助与反馈"), repository.queries.last().categoryNames)
+
+            viewModel.selectFilter("功能建议")
+            runCurrent()
+            assertEquals(DiscussionQuery(categoryId = "功能建议"), repository.queries.last())
+            assertEquals(picked, viewModel.state.value.sections)
+
+            viewModel.selectFilter(null)
+            runCurrent()
+            assertEquals(3, repository.queries.last().categoryNames.size)
+
+            viewModel.selectSections(emptySet())
+            runCurrent()
+            assertEquals(DiscussionQuery(), repository.queries.last())
+
+            viewModel.selectFilter("功能建议")
+            runCurrent()
+            assertEquals(setOf(DiscussionSection.FEEDBACK), viewModel.state.value.sections)
+        } finally {
+            viewModel.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
     private class RenamingCategoryRepository : GithubDiscussionsRepository by GraphQlGithubDiscussionsRepository(
         token = { null },
         transport = GithubHttpTransport { _, _, _ -> error("Unexpected network request") },
@@ -68,12 +104,16 @@ class DiscussionsViewModelTest {
         var pauseSearch = false
         var cancelledSearch = false
         val requests = mutableListOf<Pair<String?, String?>>()
+        val queries = mutableListOf<DiscussionQuery>()
+        var extra = emptyList<GithubDiscussionCategory>()
 
         override suspend fun categories(owner: String, name: String) =
-            Result.success(listOf(GithubDiscussionCategory("category", categoryName, false)))
+            Result.success(listOf(GithubDiscussionCategory("category", categoryName, false)) + extra)
 
         override suspend fun list(owner: String, name: String, cursor: String?, query: DiscussionQuery): Result<GithubDiscussionPage> {
-            requests += query.categoryName to cursor
+            val searched = query.categoryNames.singleOrNull()
+            queries += query
+            requests += searched to cursor
             if (pauseSearch) {
                 try {
                     awaitCancellation()
@@ -81,7 +121,7 @@ class DiscussionsViewModelTest {
                     cancelledSearch = true
                 }
             }
-            val next = query.categoryName?.takeIf { cursor == null }?.let { "$it-cursor" }
+            val next = searched?.takeIf { cursor == null }?.let { "$it-cursor" }
             return Result.success(GithubDiscussionPage("repo", emptyList(), next))
         }
     }
