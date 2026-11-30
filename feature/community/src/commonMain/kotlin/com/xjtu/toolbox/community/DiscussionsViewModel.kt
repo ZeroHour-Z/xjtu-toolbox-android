@@ -84,18 +84,22 @@ class DiscussionsViewModel(
         saveDraft()
     }
 
+    private fun DiscussionsUiState.listQuery() = DiscussionQuery(
+        categoryId = filter,
+        // 普通列表按 ID 查询，只有作者搜索使用分类名称。
+        categoryName = if (author != null) categories.firstOrNull { it.id == filter }?.name else null,
+        state = stateFilter,
+        sort = sort,
+        author = author,
+    )
+
     fun load(more: Boolean = false) {
         val current = mutable.value
         if (current.loading || (more && current.nextCursor == null)) return
         val cursor = if (more) current.nextCursor else null
         mutable.update { it.copy(loading = true, loadError = false) }
         loadJob = viewModelScope.launch {
-            val query = DiscussionQuery(
-                categoryId = current.filter,
-                categoryName = current.categories.firstOrNull { it.id == current.filter }?.name,
-                state = current.stateFilter, sort = current.sort, author = current.author,
-            )
-            val result = repository.list(owner, name, cursor, query)
+            val result = repository.list(owner, name, cursor, current.listQuery())
             if (!isActive) return@launch
             result.fold(onSuccess = { page ->
                 mutable.update { it.copy(loading = false, repositoryId = page.repositoryId,
@@ -144,8 +148,16 @@ class DiscussionsViewModel(
         categoriesJob = viewModelScope.launch {
             val result = repository.categories(owner, name)
             if (!isActive) return@launch
-            result.fold(onSuccess = { values -> mutable.update { it.copy(categories = values, categoriesError = false) } },
-                onFailure = { mutable.update { it.copy(categoriesError = true) } })
+            result.fold(onSuccess = { categories ->
+                val current = mutable.value
+                val filter = current.filter?.takeIf { id -> categories.any { it.id == id } }
+                val updated = current.copy(categories = categories, categoriesError = false, filter = filter)
+                if (updated.listQuery() != current.listQuery()) {
+                    refilter { updated }
+                } else {
+                    mutable.value = updated
+                }
+            }, onFailure = { mutable.update { it.copy(categoriesError = true) } })
         }
     }
 
@@ -168,9 +180,21 @@ class DiscussionsViewModel(
         createJob = viewModelScope.launch {
             val result = repository.create(repositoryId, category.id, current.title, current.body)
             if (!isActive) return@launch
-            result.fold(onSuccess = { created -> mutable.update { it.copy(submitting = false,
-                items = it.items.partition(GithubDiscussion::pinned).let { (pinned, rest) -> pinned + created + rest }, created = created,
-                title = "", body = "", categoryId = null, composing = false) }; saveDraft() },
+            result.fold(onSuccess = { created ->
+                mutable.update { state ->
+                    val items = if (state.filter == null || state.filter == created.category.id) {
+                        val (pinned, rest) = state.items.partition(GithubDiscussion::pinned)
+                        pinned + created + rest
+                    } else {
+                        state.items
+                    }
+                    state.copy(
+                        submitting = false, items = items, created = created,
+                        title = "", body = "", categoryId = null, composing = false,
+                    )
+                }
+                saveDraft()
+            },
                 onFailure = { error -> mutable.update { it.copy(submitting = false, submitError = true,
                     submitMessage = (error as? GithubDiscussionException)?.message) } })
         }
