@@ -102,6 +102,11 @@ fun demoTermReport(): TermReport {
             zyxfTop = "高等数学" to 21, roomQueries = 15, topRoomBuilding = "主楼" to 9, exams = 7,
             examPeak = LocalDate(2026, 6, 24) to 2, examSpan = LocalDate(2026, 6, 20) to LocalDate(2026, 7, 2),
         ),
+        insights = listOf(
+            CrossInsight("sunrise", "早八与早餐", "有早八的 36 天里，你在食堂吃了 25 次早饭（69%，比没早八的日子高 21%）"),
+            CrossInsight("moon", "熬夜与次日出勤", "迟到或缺勤的 6 天里，有 4 天的前一晚过了 23 点还在活跃"),
+            CrossInsight("flame", "期末冲刺期", "从考前一周到最后一门考完（6 月 13 日—7 月 2 日），你约了 11 次图书馆座位，吃了 6 顿夜宵"),
+        ),
         // 每次预览换一个种子，方便看称号和文案的变化
         seed = System.nanoTime().toString(),
     )

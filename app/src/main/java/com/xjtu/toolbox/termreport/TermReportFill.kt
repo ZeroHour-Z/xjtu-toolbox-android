@@ -62,9 +62,31 @@ internal data class FillStep(val key: String, val label: String, val state: Fill
 /** 补到的整学期校园卡流水单独存一份：不动校园卡页那份快照（它还管首页余额和今日消费）。 */
 private fun cardKey(code: String) = "term_report_card_$code"
 
+/** 按学期单独存一份匹配到该学年的体测摘要，避免把其他学年的体测错配进来。 */
+private fun fitnessKey(code: String) = "term_report_fitness_$code"
+
 /** 读补齐时存下的整学期流水；没补过就是 null。 */
 internal fun termCardTransactions(context: Context, account: String?, code: String): List<Transaction>? =
     runCatching { DataCache(context, account).readStale<List<Transaction>>(cardKey(code)) }.getOrNull()
+
+/** 读按学期匹配的体测摘要；没补过就是 null。 */
+internal fun termFitnessSummary(context: Context, account: String?, code: String): String? =
+    runCatching { DataCache(context, account).readStale<String>(fitnessKey(code)) }.getOrNull()?.ifBlank { null }
+
+/**
+ * 判断体测年份标签（如「2025-2026学年」「2025年」「2025-2026」）是否属于指定学期码（如「2025-2026-1」）。
+ * 学年制体测通常在秋季学期开展，整个学年（秋/春）共享同一份学年体测；小学期（-3）不强行归属。
+ */
+internal fun matchesAcademicYear(yearLabel: String?, termCode: String): Boolean {
+    if (yearLabel.isNullOrBlank()) return false
+    val parts = termCode.split('-')
+    val startYear = parts.getOrNull(0)?.takeIf { it.length == 4 } ?: return false
+    val endYear = parts.getOrNull(1)?.takeIf { it.length == 4 }
+    if (endYear != null && "$startYear-$endYear" in yearLabel) return true
+    // 若体测接口只返回单年份（如「2025」），只认学年起始年（例如 2025-2026 学年对应 2025 年秋季体测）
+    val years = Regex("""\b(20\d{2})\b""").findAll(yearLabel).map { it.groupValues[1] }.toList()
+    return years.size == 1 && years[0] == startYear
+}
 
 /**
  * 学期总结生成前，把本机不全的几块用 App 现成的取数接口补上：课表、考勤（整学期）、成绩、
@@ -91,7 +113,9 @@ internal class TermDataFill(private val context: Context, private val term: Know
             val gradeAge = cache.ageMs(GRADE_KEY)
             if (gradeAge == null || gradeAge > GRADE_TTL_MS) add(FillStep(GRADES, "成绩"))
             if (!cardCovered()) add(FillStep(CARD, "校园卡流水"))
-            if (HomeStats.pushed(context, AppRoute.Fitness) == null) add(FillStep(FITNESS, "体测"))
+            val hasFitness = termFitnessSummary(context, account, term.code) != null ||
+                HomeStats.pushed(context, AppRoute.Fitness)?.let { matchesAcademicYear(it.detail, term.code) } == true
+            if (!hasFitness && !term.code.endsWith("-3")) add(FillStep(FITNESS, "体测"))
         }.filter { it.key !in unavailable }
     }
 
@@ -151,12 +175,19 @@ internal class TermDataFill(private val context: Context, private val term: Know
             FITNESS -> {
                 val site = HeadlessSessions.site(LoginType.FITNESS) ?: return@withContext notLoggedIn()
                 val api = FitnessApi(site)
-                val picked = orderedFitnessYears(api.years()).take(3).firstNotNullOfOrNull { y ->
+                val years = orderedFitnessYears(api.years())
+                val matched = years.filter { matchesAcademicYear(it.name, term.code) }
+                val picked = matched.firstNotNullOfOrNull { y ->
                     runCatching { api.score(y.yearNum) }.getOrNull()?.takeIf { it.hasResults() }?.let { y.name to it }
-                } ?: return@withContext FillState.UNAVAILABLE to "没有体测成绩"
+                } ?: return@withContext FillState.UNAVAILABLE to "这学年没有体测成绩"
                 val stat = fitnessHomeStat(picked.first, picked.second)
-                HomeStats.push(context, AppRoute.Fitness, stat.value, stat.detail, account, stat.lines)
-                HomeStats.markFetched(context, AppRoute.Fitness, account)
+                val summary = listOfNotNull(stat.value.ifBlank { null }, stat.detail?.ifBlank { null }).joinToString(" · ")
+                if (summary.isNotBlank()) cache.write(fitnessKey(term.code), summary)
+                // 若刚好是最新的有成绩学年，顺手更新首页摘要
+                if (years.firstOrNull()?.name == picked.first) {
+                    HomeStats.push(context, AppRoute.Fitness, stat.value, stat.detail, account, stat.lines)
+                    HomeStats.markFetched(context, AppRoute.Fitness, account)
+                }
                 FillState.DONE to picked.first
             }
             else -> FillState.SKIPPED to ""
