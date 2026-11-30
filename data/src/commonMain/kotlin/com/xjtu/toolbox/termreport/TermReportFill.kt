@@ -45,7 +45,10 @@ private fun unavailableKey(account: String?, code: String, key: String) = "${acc
 
 /** 这学期确认拿不到的几块（按 [TermDataFill] 的 key）。 */
 fun unavailableBlocks(account: String?, code: String): Set<String> =
-    TermDataFill.KEYS.filterTo(HashSet()) { unavailableStore.getString(unavailableKey(account, code, it)) != null }
+    TermDataFill.KEYS.filterTo(HashSet()) { key ->
+        // 兼容旧版误记为永久不可用的体测结果。
+        key != TermDataFill.FITNESS && unavailableStore.getString(unavailableKey(account, code, key)) != null
+    }
 
 /** 总结里「还没读到 X」的 X → 补齐步骤的 key。 */
 val MISSING_LABEL_KEYS = mapOf(
@@ -58,9 +61,31 @@ data class FillStep(val key: String, val label: String, val state: FillState = F
 /** 补到的整学期校园卡流水单独存一份：不动校园卡页那份快照（它还管首页余额和今日消费）。 */
 private fun cardKey(code: String) = "term_report_card_$code"
 
+/** 按学期单独存一份匹配到该学年的体测摘要，避免把其他学年的体测错配进来。 */
+private fun fitnessKey(code: String) = "term_report_fitness_$code"
+
 /** 读补齐时存下的整学期流水；没补过就是 null。 */
 fun termCardTransactions(env: TermReportEnv, account: String?, code: String): List<Transaction>? =
     runCatching { env.cache(account).readStaleAs<List<Transaction>>(cardKey(code)) }.getOrNull()
+
+/** 读按学期匹配的体测摘要；没补过就是 null。 */
+internal fun termFitnessSummary(env: TermReportEnv, account: String?, code: String): String? =
+    runCatching { env.cache(account).readStaleAs<String>(fitnessKey(code)) }.getOrNull()?.ifBlank { null }
+
+/**
+ * 判断体测年份标签（如「2025-2026学年」「2025年」「2025-2026」）是否属于指定学期码（如「2025-2026-1」）。
+ * 学年制体测通常在秋季学期开展，整个学年（秋/春）共享同一份学年体测；小学期（-3）不强行归属。
+ */
+fun matchesAcademicYear(yearLabel: String?, termCode: String): Boolean {
+    if (yearLabel.isNullOrBlank()) return false
+    val parts = termCode.split('-')
+    val startYear = parts.getOrNull(0)?.takeIf { it.length == 4 } ?: return false
+    val endYear = parts.getOrNull(1)?.takeIf { it.length == 4 }
+    if (endYear != null && "$startYear-$endYear" in yearLabel) return true
+    // 若体测接口只返回单年份（如「2025」），只认学年起始年（例如 2025-2026 学年对应 2025 年秋季体测）
+    val years = Regex("""\b(20\d{2})\b""").findAll(yearLabel).map { it.groupValues[1] }.toList()
+    return years.size == 1 && years[0] == startYear
+}
 
 /**
  * 学期总结生成前，把本机不全的几块用 App 现成的取数接口补上：课表、考勤（整学期）、成绩、
@@ -87,7 +112,9 @@ class TermDataFill(private val env: TermReportEnv, private val term: KnownTerm) 
             val gradeAge = cache.ageMsOfJson(GRADE_KEY)
             if (gradeAge == null || gradeAge > GRADE_TTL_MS) add(FillStep(GRADES, "成绩"))
             if (!cardCovered()) add(FillStep(CARD, "校园卡流水"))
-            if (env.fitness(account) == null) add(FillStep(FITNESS, "体测"))
+            val hasFitness = termFitnessSummary(env, account, term.code) != null ||
+                env.fitness(account)?.let { matchesAcademicYear(it.detail, term.code) } == true
+            if (!hasFitness && !term.code.endsWith("-3")) add(FillStep(FITNESS, "体测"))
         }.filter { it.key !in unavailable }
     }
 
@@ -152,17 +179,7 @@ class TermDataFill(private val env: TermReportEnv, private val term: KnownTerm) 
                 cache.writeAs(cardKey(term.code), txs)
                 FillState.DONE to "${txs.size} 笔"
             }
-            FITNESS -> {
-                val site = env.site(LoginType.FITNESS) ?: return@withContext notLoggedIn()
-                val api = FitnessApi(site)
-                val picked = orderedFitnessYears(api.years()).take(3).firstNotNullOfOrNull { y ->
-                    runCatching { api.score(y.yearNum) }.getOrNull()?.takeIf { it.hasResults() }?.let { y.name to it }
-                } ?: return@withContext FillState.UNAVAILABLE to "没有体测成绩"
-                if (accountChanged()) return@withContext switchedAccount()
-                val stat = fitnessHomeStat(picked.first, picked.second)
-                env.saveFitness(stat, account)
-                FillState.DONE to picked.first
-            }
+            FITNESS -> fetchFitness()
             else -> FillState.SKIPPED to ""
         }
     }
@@ -171,6 +188,41 @@ class TermDataFill(private val env: TermReportEnv, private val term: KnownTerm) 
     private fun accountChanged() = AccountContext.activeAccountId != account
 
     private fun switchedAccount() = FillState.SKIPPED to "账号已切换，本轮跳过"
+
+    private suspend fun fetchFitness(): Pair<FillState, String> {
+        val site = env.site(LoginType.FITNESS) ?: return notLoggedIn()
+        val api = FitnessApi(site)
+        val years = orderedFitnessYears(api.years())
+        val matched = years.filter { matchesAcademicYear(it.name, term.code) }
+        var failed = false
+        val picked = matched.firstNotNullOfOrNull { y ->
+            val score = try {
+                api.score(y.yearNum)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+                null
+            }
+            score?.takeIf { it.hasResults() }?.let { y.name to it }
+        }
+        if (picked == null) {
+            // 网络失败 / 超时不能当成「这学年没有体测成绩」：UNAVAILABLE 会被记进
+            // `unavailableStore`，这一项之后就不再重试了（成绩晚些发布也一样要能再拉）
+            return if (failed) {
+                FillState.FAILED to "体测成绩拉取失败，稍后重试"
+            } else {
+                FillState.SKIPPED to "这学年暂未查到体测成绩"
+            }
+        }
+        if (accountChanged()) return switchedAccount()
+        val stat = fitnessHomeStat(picked.first, picked.second)
+        val summary = listOfNotNull(stat.value.ifBlank { null }, stat.detail?.ifBlank { null }).joinToString(" · ")
+        if (summary.isNotBlank()) cache.writeAs(fitnessKey(term.code), summary)
+        // 若刚好是最新的有成绩学年，顺手更新首页摘要
+        if (years.firstOrNull()?.name == picked.first) env.saveFitness(stat, account)
+        return FillState.DONE to picked.first
+    }
 
     private fun notLoggedIn() = FillState.SKIPPED to "没登录或需要验证，先用本机已有的"
 

@@ -77,9 +77,45 @@ class TermReportCopyTest {
     @Test
     fun `兜底称号说明不含套话`() {
         val empty = demoTermReport().copy(courses = null, card = null, grades = null, attendance = null,
-            todos = null, agent = null, games = null, usage = null, fitness = null)
+            todos = null, agent = null, games = null, usage = null, fitness = null, library = null, study = null, major = null)
         val title = empty.mainTitle()
         val text = title.name + title.reason
         assertTrue(text, (cliches + hurtful).none { it in text })
+    }
+
+    @Test
+    fun `体测学年匹配准确`() {
+        assertTrue(matchesAcademicYear("2025-2026学年 · 良好", "2025-2026-1"))
+        assertTrue(matchesAcademicYear("2025-2026学年 · 良好", "2025-2026-2"))
+        assertTrue(matchesAcademicYear("2025 · 优秀", "2025-2026-1"))
+        assertTrue(!matchesAcademicYear("2024-2025学年 · 优秀", "2025-2026-1"))
+        assertTrue(!matchesAcademicYear("2024 · 优秀", "2025-2026-1"))
+    }
+
+    @Test
+    fun `新模块已接入称号与小岱摘要且总结海报在致谢页之前`() {
+        val report = demoTermReport()
+        val titles = report.titleCandidates().map { it.name + it.reason }.joinToString("\n")
+        assertTrue("缺少图书馆称号", "图书馆" in titles || "专属座位" in titles || "坐了" in titles)
+        assertTrue("缺少作业考试称号", "截止前 3 小时" in titles || "学辅资料" in titles || "考了" in titles)
+        assertTrue("缺少转专业称号", "转入" in titles)
+
+        val snap = report.agentSnapshot()
+        assertTrue("小岱摘要缺少转专业", "转专业" in snap)
+        assertTrue("小岱摘要缺少图书馆", "图书馆" in snap)
+        assertTrue("小岱摘要缺少交叉发现", "跨维度发现" in snap)
+
+        val html = report.toHtml()
+        val posterIdx = html.indexOf("id=\"poster-slide\"")
+        val projectIdx = html.indexOf("data-toc=\"关于岱宗盒子\"")
+        assertTrue("总结海报应排在关于岱宗盒子之前", posterIdx in 0 until projectIdx)
+        assertTrue("应包含进度条与章节目录", "id=\"pnav\"" in html && "id=\"drawer\"" in html)
+    }
+
+    @Test
+    fun `残缺校园卡流水在 HTML 中显式提示`() {
+        val partial = demoTermReport().let { it.copy(card = it.card?.copy(isPartial = true)) }
+        val html = partial.toHtml()
+        assertTrue("残缺流水应提示起始日期", "本机仅缓存了" in html)
     }
 }

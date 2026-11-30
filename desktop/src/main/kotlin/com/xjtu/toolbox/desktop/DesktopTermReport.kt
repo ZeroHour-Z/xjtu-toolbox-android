@@ -152,7 +152,7 @@ internal fun DesktopTermReportScreen(auth: DesktopAuth, onBack: () -> Unit) {
                 }
                 steps = emptyList()
                 val report = loadTermReport(env, term)
-                val html = report.toHtml()
+                val html = report.toHtml(topInsetPx = 64, bottomInsetPx = 44)
                 withContext(Dispatchers.IO) { TermReportStore.save(env, term.code, html, report.agentSnapshot()) }
                 missing = report.missing.map { it.first }.filter { MISSING_LABEL_KEYS[it] != null }
                 saved = TermReportStore.codes(env)

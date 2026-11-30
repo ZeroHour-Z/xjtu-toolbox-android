@@ -42,9 +42,15 @@ private suspend fun resolveSongUrl(): String? = withContext(Dispatchers.IO) {
     }.getOrNull()
 }
 
-/** 看总结时循环放背景音乐；[playing] 为 false 或 App 退到后台时暂停，取不到直链就静默不放。 */
+internal enum class MusicState { OFF, LOADING, PLAYING }
+
+/** 看总结时循环放背景音乐；[playing] 为 false 或 App 退到后台时暂停，取不到直链或播放失败时回调 [onFailed]。 */
 @Composable
-internal fun BackgroundMusic(playing: Boolean) {
+internal fun BackgroundMusic(
+    playing: Boolean,
+    onStateChange: (MusicState) -> Unit,
+    onFailed: () -> Unit,
+) {
     val player = remember {
         MediaPlayer().apply {
             setAudioAttributes(
@@ -57,15 +63,53 @@ internal fun BackgroundMusic(playing: Boolean) {
         }
     }
     var prepared by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     var foreground by remember { mutableStateOf(true) }
 
-    DisposableEffect(Unit) { onDispose { player.release() } }
-    LaunchedEffect(Unit) {
-        val url = resolveSongUrl() ?: return@LaunchedEffect
-        runCatching {
-            player.setOnPreparedListener { prepared = true }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { player.release() }
+            onStateChange(MusicState.OFF)
+        }
+    }
+    LaunchedEffect(playing) {
+        if (!playing || prepared || loading) return@LaunchedEffect
+        loading = true
+        onStateChange(MusicState.LOADING)
+        val url = resolveSongUrl()
+        if (url == null) {
+            loading = false
+            onStateChange(MusicState.OFF)
+            onFailed()
+            return@LaunchedEffect
+        }
+        val ok = runCatching {
+            player.reset()
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            player.isLooping = true
+            player.setOnPreparedListener {
+                loading = false
+                prepared = true
+            }
+            player.setOnErrorListener { _, _, _ ->
+                loading = false
+                prepared = false
+                onStateChange(MusicState.OFF)
+                onFailed()
+                true
+            }
             player.setDataSource(url)
             player.prepareAsync()
+        }.isSuccess
+        if (!ok) {
+            loading = false
+            onStateChange(MusicState.OFF)
+            onFailed()
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -81,9 +125,13 @@ internal fun BackgroundMusic(playing: Boolean) {
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(prepared, playing, foreground) {
-        if (!prepared) return@LaunchedEffect
+        if (!prepared) {
+            if (!playing) onStateChange(MusicState.OFF)
+            return@LaunchedEffect
+        }
         runCatching {
             if (playing && foreground) {
+                onStateChange(MusicState.PLAYING)
                 player.setVolume(0f, 0f)
                 player.start()
                 for (i in 1..20) {
@@ -91,8 +139,9 @@ internal fun BackgroundMusic(playing: Boolean) {
                     val v = MAX_VOLUME * i / 20
                     player.setVolume(v, v)
                 }
-            } else if (player.isPlaying) {
-                player.pause()
+            } else {
+                if (player.isPlaying) player.pause()
+                if (!playing) onStateChange(MusicState.OFF)
             }
         }
     }

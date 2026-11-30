@@ -7,12 +7,12 @@ import kotlin.random.Random
  * 把学期总结排成一份自包含的 HTML（年终总结那样的整屏竖滑页）。
  * 不引外部资源，存下来以后用任何 WebView 打开都一样；插画、图标都是内联 SVG。
  */
-fun TermReport.toHtml(): String {
+fun TermReport.toHtml(topInsetPx: Int = 84, bottomInsetPx: Int = 52): String {
     val copy = storyCopy()
     val title = mainTitle()
     val weeks = term.weeks.coerceAtLeast(1)
     val slides = buildList {
-        add(slide("#1B1F4B", "#3A2F7A", "#A5B4FC", Hero.CALENDAR) {
+        add(slide("封面", "#1B1F4B", "#3A2F7A", "#A5B4FC", Hero.CALENDAR) {
             lead("calendar", termName)
             body(copy.pick("cover-lead", "这学期一共", "从开学到最后一周，一共", "从第一节课到最后一门考试，一共"))
             count(days.toLong(), 80, suf = "天")
@@ -21,18 +21,21 @@ fun TermReport.toHtml(): String {
             fact("折合", "${days * 24} 小时", "clock")
             fact("周末", "${days / 7} 个", "sun")
             fact("约等于", "${"%.1f".format(days / 365.0 * 100)}% 的一年", "chart")
-            val chapters = listOfNotNull(courses?.let { "课表" }, attendance?.let { "考勤" }, grades?.let { "成绩" },
-                todos?.let { "待办" }, library?.let { "图书馆" }, card?.let { "校园卡" }, agent?.let { "小岱" }, usage?.let { "盒子" })
+            val chapters = listOfNotNull(
+                courses?.let { "课表" }, attendance?.let { "考勤" }, grades?.let { "成绩" },
+                study?.let { "作业与考试" }, todos?.let { "待办" }, library?.let { "图书馆" },
+                card?.let { "校园卡" }, fitness?.let { "体测" }, agent?.let { "小岱" }, usage?.let { "盒子" },
+            )
             if (chapters.size >= 2) note("list", "接下来会看到：${chapters.joinToString("、")}")
             quote(copy.pick("cover", "学期结束啦，一起看看这段时间", "辛苦了，来看看这学期的你", "翻篇之前，先回头看一眼", "这学期留下的记录，都在下面"))
             hint()
         })
-        if (daily.count { it > 0 } >= 7) add(slide("#13203F", "#2F4C8F", "#93C5FD", null) {
+        if (daily.count { it > 0 } >= 7) add(slide("学期日历", "#13203F", "#2F4C8F", "#93C5FD", null) {
             lead("calendar", copy.pick("cal-lead", "你的学期日历", "这学期的每一天", "一格一天"))
             val active = daily.count { it > 0 }
             count(active.toLong(), 64, suf = "天有动静")
             heatmap(daily, start.dayOfWeek.ordinal)
-            small("每格一天，颜色越深，那天越忙")
+            small("综合考勤、考试、图书馆、交作业、消费与盒子使用，每格一天，颜色越深那天越忙")
             val byWeek = daily.withIndex().groupBy { (i, _) -> (i + start.dayOfWeek.ordinal) / 7 }.mapValues { (_, l) -> l.sumOf { it.value } }
             byWeek.maxByOrNull { it.value }?.let { (w, _) -> note("flame", "第 ${w + 1} 周最忙，" + copy.pick("cal-busy", "大概是考试周？", "那周的事一件接一件", "那一周几乎没歇过")) }
             var run = 0; var longest = 0
@@ -40,7 +43,7 @@ fun TermReport.toHtml(): String {
             if (longest >= 7) note("bolt", "最长连着 $longest 天没停过")
         })
         major?.let { m ->
-            add(slide("#1D2B53", "#3D4F9F", "#C7D2FE", Hero.PLANE) {
+            add(slide("转专业", "#1D2B53", "#3D4F9F", "#C7D2FE", Hero.PLANE) {
                 lead("plane", "这学期，你换了专业")
                 big(m.to, 40)
                 body("从「${m.from}」来到了「${m.to}」" +
@@ -50,7 +53,7 @@ fun TermReport.toHtml(): String {
             })
         }
         courses?.let { c ->
-            add(slide("#0F3D5E", "#1F7A8C", "#7DD3FC", Hero.BOOK) {
+            add(slide("课表", "#0F3D5E", "#1F7A8C", "#7DD3FC", Hero.BOOK) {
                 lead("book", copy.pick("course-lead", "这学期你上了", "课表上一共排了", "这学期的课表里装了"))
                 count(c.courses.toLong(), 64, suf = "门课")
                 fact("总节数", "${c.totalSections} 节", "list")
@@ -77,7 +80,7 @@ fun TermReport.toHtml(): String {
                     else -> copy.pick("early-none", "一个早八都没有，排课运气拉满", "零早八，每天都能睡到自然醒", "这学期的闹钟大概很清闲", "没有早八，选课那天的手速功不可没")
                 })
             })
-            if (c.topCourses.size >= 2 || c.periods.sum() > 0) add(slide("#0D3347", "#246A73", "#7DD3FC", null) {
+            if (c.topCourses.size >= 2 || c.periods.sum() > 0) add(slide("课表细看", "#0D3347", "#246A73", "#7DD3FC", null) {
                 lead("book", copy.pick("course2-lead", "课表细看", "这些课占了你最多时间", "把课表拆开看"))
                 if (c.topCourses.isNotEmpty()) {
                     section("节数最多的课")
@@ -104,7 +107,7 @@ fun TermReport.toHtml(): String {
             })
         }
         attendance?.let { a ->
-            add(slide("#14324A", "#2C7DA0", "#67E8F9", Hero.CHECK) {
+            add(slide("考勤", "#14324A", "#2C7DA0", "#67E8F9", Hero.CHECK) {
                 lead("check", copy.pick("att-lead", "这学期你打卡", "考勤机记下了你", "你出现在教室里"))
                 count(a.total.toLong(), 64, suf = "次")
                 ring(a.rate, "${(a.rate * 100).toInt()}%", "到场率")
@@ -132,7 +135,7 @@ fun TermReport.toHtml(): String {
             })
         }
         grades?.let { g ->
-            add(slide("#3B1E54", "#9B3675", "#F9A8D4", Hero.TROPHY) {
+            add(slide("成绩", "#3B1E54", "#9B3675", "#F9A8D4", Hero.TROPHY) {
                 lead("trophy", copy.pick("gpa-lead", "这学期的 GPA", "这学期你交出的答卷", "成绩单上的数字是"))
                 big("%.2f".format(g.gpa), 80)
                 quote(g.previousGpa?.let { p ->
@@ -161,7 +164,7 @@ fun TermReport.toHtml(): String {
                 if (g.top95 > 0) note("sparkle", "${g.top95} 门 95 分或 A+ 以上，满分猎手")
                 if (g.failed > 0) note("heart", copy.pick("failed", "有 ${g.failed} 门没过，补考和重修都还来得及", "${g.failed} 门暂时没过，别慌，机会还在", "${g.failed} 门要再来一次，这回会更熟"))
             })
-            if (g.top.size >= 2 || g.history.size >= 2) add(slide("#33184A", "#7E2F6B", "#F9A8D4", null) {
+            if (g.top.size >= 2 || g.history.size >= 2) add(slide("成绩细看", "#33184A", "#7E2F6B", "#F9A8D4", null) {
                 lead("trophy", copy.pick("gpa2-lead", "成绩单细看", "分数背后", "每一门课"))
                 if (g.top.isNotEmpty()) {
                     section("分数最高的课")
@@ -192,7 +195,7 @@ fun TermReport.toHtml(): String {
         }
         study?.let { s -> add(studySlide(s)) }
         todos?.let { t ->
-            add(slide("#113D2E", "#2E8B57", "#86EFAC", Hero.CLIPBOARD) {
+            add(slide("待办", "#113D2E", "#2E8B57", "#86EFAC", Hero.CLIPBOARD) {
                 lead("list", copy.pick("todo-lead", "你给自己定了", "待办清单上写过", "这学期你计划了"))
                 count(t.created.toLong(), 64, suf = "件事")
                 ring(t.rate, "${(t.rate * 100).toInt()}%", "完成了 ${t.done} 件")
@@ -216,34 +219,28 @@ fun TermReport.toHtml(): String {
         }
         library?.let { l -> add(librarySlide(l)) }
         card?.let { c ->
-            add(slide("#4A2511", "#C0632B", "#FDBA74", Hero.WALLET) {
+            // 合并总支出与消费习惯为紧凑单页，减少拖沓
+            add(slide("校园卡", "#4A2511", "#C0632B", "#FDBA74", Hero.WALLET) {
                 lead("wallet", copy.pick("card-lead", "校园卡一共花了", "这学期一卡通刷出去", "钱包这学期流出了"))
                 count(c.spend.toLong(), 68, pre = "¥")
+                if (c.isPartial) {
+                    small("注：本机仅缓存了 ${c.from.md()} 之后的流水，以下统计基于该时段")
+                }
                 fact("折合牛肉面", "${Equivalents.noodles(c.spend)} 碗", "bowl")
                 fact("刷卡天数", "${c.activeDays} 天", "calendar")
                 if (c.activeDays > 0) fact("日均", "¥%.1f".format(c.spend / c.activeDays), "coin")
                 c.categories.firstOrNull()?.let { (name, v) -> fact("大头", "$name ${(v * 100 / c.spend.coerceAtLeast(1.0)).toInt()}%", "chart") }
-                val maxMonth = c.monthly.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0
-                vbars(c.monthly.map { (m, v) -> "${m.takeLast(2).trimStart('0')}月" to (v / maxMonth).toFloat() })
-                c.monthly.maxByOrNull { it.second }?.let { (m, v) ->
-                    note("flame", "${monthName(m)}花得最多，¥%.0f".format(v) +
-                        copy.pick("card-peak", "，那个月发生了什么？", "，大概是期中的补给", "，钱包那个月最累", "，那个月过得最丰富"))
+                if (c.monthly.size >= 2) {
+                    val maxMonth = c.monthly.maxOf { it.second }.coerceAtLeast(1.0)
+                    vbars(c.monthly.map { (m, v) -> "${m.takeLast(2).trimStart('0')}月" to (v / maxMonth).toFloat() })
                 }
                 val maxCat = c.categories.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0
-                c.categories.forEach { (name, v) -> hbar(name, "¥%.0f".format(v), (v / maxCat).toFloat()) }
-            })
-            add(slide("#3F2212", "#A4552A", "#FDBA74", null) {
-                lead("coin", copy.pick("card2-lead", "花钱习惯", "钱都花在哪天", "钱包的小秘密"))
-                if (c.perWeekday.any { it > 0 }) {
-                    section("周一到周日")
-                    val max = c.perWeekday.max().coerceAtLeast(1.0)
-                    vbars(c.perWeekday.mapIndexed { i, v -> weekdayName(i).drop(1) to (v / max).toFloat() },
-                        c.perWeekday.map { "%.0f".format(it) })
+                c.categories.take(4).forEach { (name, v) -> hbar(name, "¥%.0f".format(v), (v / maxCat).toFloat()) }
+                c.monthly.maxByOrNull { it.second }?.let { (m, v) ->
+                    note("flame", "${monthName(m)}花得最多（¥%.0f）".format(v) +
+                        (c.topWeekday?.let { (d, _) -> "，${weekdayName(d)}是最舍得花钱的一天" } ?: ""))
                 }
-                c.topWeekday?.let { (d, _) ->
-                    note("bolt", "${weekdayName(d)}是你最舍得花钱的日子" + copy.pick("card-wd", "", "，犒劳自己的固定节目", "，一周的消费高峰"))
-                }
-                c.priciestDay?.let { (d, v) -> note("calendar", "花得最多的一天是 ${d.md()}，¥%.0f".format(v)) }
+                c.priciestDay?.let { (d, v) -> note("calendar", "单日最高：${d.md()}，共 ¥%.0f".format(v)) }
                 c.priciest?.let { note("coin", "单笔最大：${it.stamp()} 在${it.displayMerchant}，¥%.0f".format(-it.amount)) }
                 c.quietStreak?.takeIf { it.second >= 7 }?.let { (d, n) ->
                     note("coffee", "最长 $n 天没刷卡（${d.md()} 起）" + copy.pick("card-quiet", "，回家了吧？", "，钱包难得休息", "，那几天去哪儿玩了？"))
@@ -254,7 +251,7 @@ fun TermReport.toHtml(): String {
                 })
             })
             c.meal?.let { m ->
-                add(slide("#5A1E1E", "#D9534F", "#FCA5A5", Hero.BOWL) {
+                add(slide("干饭", "#5A1E1E", "#D9534F", "#FCA5A5", Hero.BOWL) {
                     lead("bowl", copy.pick("meal-lead", "这学期你在学校吃了", "食堂记住了你", "一日三餐，你一共吃了"))
                     count(m.meals.toLong(), 72, suf = "顿")
                     small("平均一顿 ¥%.1f，吃饭占了支出的 %d%%".format(m.avgMeal, (m.mealShare * 100).toInt()))
@@ -282,23 +279,51 @@ fun TermReport.toHtml(): String {
                 })
             }
         }
+        if (insights.size >= 2) {
+            add(slide("交叉发现", "#172554", "#3B4A8B", "#93C5FD", null) {
+                lead("sparkle", "数据里的隐藏关联")
+                big("把几张表叠在一起看", 30)
+                insights.forEach { ins ->
+                    raw("<div class=\"icard\"><div class=\"ic-h\">${icon(ins.icon)}<span>${esc(ins.title)}</span></div><div class=\"ic-b\">${esc(ins.detail)}</div></div>")
+                }
+                quote(copy.pick("insight-end", "单独看每一项都很平常，连在一起就看出了你的生活节奏", "这些巧合拼在一起，就是你这学期的日常"))
+            })
+        }
         val eggs = eggs(copy)
-        if (eggs.isNotEmpty()) add(slide("#2A0F3D", "#B83280", "#F0ABFC", Hero.EGG) {
+        if (eggs.isNotEmpty() || insights.size == 1) add(slide("彩蛋", "#2A0F3D", "#B83280", "#F0ABFC", Hero.EGG) {
             lead("egg", if (eggs.size > 1) "彩蛋 × ${minOf(eggs.size, 3)}" else "彩蛋")
-            big(eggs[0].first, 36)
-            quote(eggs[0].second)
-            eggs.drop(1).take(2).forEach { (head, text) -> note("sparkle", "$head：$text") }
+            if (eggs.isNotEmpty()) {
+                big(eggs[0].first, 36)
+                quote(eggs[0].second)
+                eggs.drop(1).take(2).forEach { (head, text) -> note("sparkle", "$head：$text") }
+            }
+            if (insights.size == 1) {
+                val ins = insights.first()
+                note(ins.icon, "${ins.title}：${ins.detail}")
+            }
         })
+        fitness?.let { fit ->
+            add(slide("体测", "#133A32", "#1F7A68", "#6EE7B7", null) {
+                lead("run", "本学年体测")
+                big(fit.substringBefore(" · "), 52)
+                val detail = fit.substringAfter(" · ", "")
+                if (detail.isNotBlank()) body(detail)
+                quote(when {
+                    "优秀" in fit -> copy.pick("fit-hi", "体测优秀，体能状态拉满", "跑得动也学得动，体测轻松拿下")
+                    "良好" in fit -> copy.pick("fit-mid", "体测良好，保持运动节奏", "状态在线，平时没白动")
+                    else -> copy.pick("fit-lo", "平时抽空去操场跑两圈，下学年轻松上分", "偶尔走出自习室动一动，精气神会好很多")
+                })
+            })
+        }
         val g = games
-        if ((g != null && (g.minutes > 0 || g.records.isNotEmpty())) || fitness != null) add(slide("#1E2A5A", "#4F6BD9", "#A5B4FC", Hero.GAMEPAD) {
-            lead("game", "课余时间")
-            if (g != null && g.minutes > 0) {
+        if (g != null && (g.minutes > 0 || g.records.isNotEmpty())) add(slide("小游戏", "#1E2A5A", "#4F6BD9", "#A5B4FC", Hero.GAMEPAD) {
+            lead("game", "课余摸鱼")
+            if (g.minutes > 0) {
                 body(copy.pick("game-lead", "小游戏一共玩了", "摸鱼时间累计", "你在小游戏里度过了"))
                 count(g.minutes, 60, suf = "分钟")
                 fact("分布在", "${g.days} 天", "calendar")
                 fact("相当于", "${g.minutes / 45} 节课", "book")
                 g.longestDay?.let { (d, s) -> fact("最久一天", "${d.md()} · ${s / 60} 分钟", "clock") }
-                fitness?.let { fact("体测", it, "run") }
                 if (g.perGame.size >= 2) {
                     val max = g.perGame.first().second.coerceAtLeast(1)
                     g.perGame.forEach { (name, n) -> hbar(name, "$n 分钟", n.toFloat() / max) }
@@ -309,13 +334,12 @@ fun TermReport.toHtml(): String {
                     else -> copy.pick("game-lo", "小玩怡情，刚刚好", "偶尔玩两把，不耽误正事", "摸鱼有度，张弛刚好")
                 })
             } else {
-                g?.records?.take(3)?.forEach { note("trophy", it) }
-                fitness?.let { fact("体测", it, "run") }
+                g.records.take(3).forEach { note("trophy", it) }
                 quote("小游戏没怎么碰，课余时间另有安排")
             }
         })
         agent?.let { a ->
-            add(slide("#233142", "#4FA3A5", "#5EEAD4", Hero.CHAT) {
+            add(slide("小岱", "#233142", "#4FA3A5", "#5EEAD4", Hero.CHAT) {
                 lead("chat", copy.pick("agent-lead", "你和小岱聊了", "小岱收到了你", "这学期你对小岱说了"))
                 count(a.messages, 68, suf = "句")
                 fact("对话", "${a.chats} 个", "chat")
@@ -336,7 +360,7 @@ fun TermReport.toHtml(): String {
             })
         }
         usage?.let { u ->
-            add(slide("#2D1B4E", "#6A4C93", "#C4B5FD", Hero.PHONE) {
+            add(slide("岱宗盒子", "#2D1B4E", "#6A4C93", "#C4B5FD", Hero.PHONE) {
                 lead("phone", copy.pick("use-lead", "这学期你打开岱宗盒子", "你和岱宗盒子见了", "这学期你点开工具箱"))
                 count(u.launches, 68, suf = "次")
                 fact("用到它", "${u.days} 天", "calendar")
@@ -361,17 +385,18 @@ fun TermReport.toHtml(): String {
             })
         }
         persona()?.let { p ->
-            add(slide("#1A1638", "#5B3FA8", "#FBCFE8", null) {
+            add(slide("学期人格", "#1A1638", "#5B3FA8", "#FBCFE8", null) {
                 lead("sparkle", "你的学期人格")
                 big(p.name, 40)
                 radar(p.axes)
                 quote(p.desc)
-                p.axes.minByOrNull { it.second }?.takeIf { it.second < 0.5f }?.let { (axis, _) ->
+                val growthAxes = setOf("学业", "出勤", "自律", "自习", "干饭")
+                p.axes.filter { it.first in growthAxes }.minByOrNull { it.second }?.takeIf { it.second < 0.5f }?.let { (axis, _) ->
                     note("bulb", "「$axis」是还没点满的一格，" + copy.pick("persona-low", "下学期可以多给它一点时间", "留点空间给下学期", "下学期说不定就点亮了"))
                 }
             })
         }
-        add(slide("#0E3B43", "#2A9D8F", "#99F6E4", Hero.PLANE) {
+        add(slide("写给下学期", "#0E3B43", "#2A9D8F", "#99F6E4", Hero.PLANE) {
             lead("plane", "写给下学期")
             val next = nextTerm(copy)
             if (next.keep.isNotEmpty()) {
@@ -386,8 +411,8 @@ fun TermReport.toHtml(): String {
             }
             quote(copy.pick("advice-end", "下学期见，祝一切顺利", "假期好好休息，下学期见", "下学期的总结，看你怎么写"))
         })
-        project?.let { add(projectSlide(it)) }
-        add(slide("#16122E", "#4B2A7B", "#FDE68A", Hero.MEDAL) {
+        // 先完成个人总结海报的情绪收束，再把「关于岱宗盒子」放尾页致谢
+        add(slide("总结海报", "#16122E", "#4B2A7B", "#FDE68A", Hero.MEDAL, id = "poster-slide") {
             raw(buildString {
                 append("<div class=\"poster\"><div class=\"pt\">${icon("sparkle")}<span>${esc(termName)} · 这学期的你是</span></div>")
                 append("<div class=\"big\" style=\"${fontSize(38)}\">「${esc(title.name)}」</div>")
@@ -398,11 +423,19 @@ fun TermReport.toHtml(): String {
                 append("<div class=\"sign\">岱宗盒子 · 学期总结</div></div>")
             })
         })
+        project?.let { add(projectSlide(it)) }
     }
+    val safeCss = ":root{--safe-top:${topInsetPx.coerceAtLeast(64)}px;--safe-bottom:${bottomInsetPx.coerceAtLeast(44)}px}"
     return """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>${esc(termName)} · 学期总结</title><style>$CSS</style></head>
-<body><main>${slides.joinToString("")}</main><script>$JS</script></body></html>"""
+<title>${esc(termName)} · 学期总结</title><style>$safeCss$CSS</style></head>
+<body>
+<div class="pbar"><b id="pfill"></b></div>
+<main id="deck">${slides.joinToString("")}</main>
+<button id="pnav" class="pnav" type="button" aria-label="章节目录" aria-controls="drawer" aria-expanded="false"><span id="pidx">1 / ${slides.size}</span><span class="ptoc" id="ptoc">封面</span></button>
+<div id="drawer" class="drawer" aria-hidden="true"><div class="dpanel" role="dialog" aria-modal="true" aria-labelledby="dtitle"><div class="dhead"><span id="dtitle">章节目录</span><button id="dclose" type="button">关闭</button></div><div id="dlist" class="dlist"></div></div></div>
+<div id="wm" class="wm">${esc(termName)} · 岱宗盒子 学期总结</div>
+<script>$JS</script></body></html>"""
 }
 
 private const val REPO_URL = "https://github.com/xjtu-dzhz/dzhz"
@@ -411,10 +444,10 @@ private const val REPO_URL = "https://github.com/xjtu-dzhz/dzhz"
  * 「关于岱宗盒子」一页：来历、你和它、Star 曲线、参与人数，收在开源与致谢上。
  * 只写数据里查得到的事；时间、人数都按 [ProjectStory] 截至那天的数。
  */
-private fun TermReport.projectSlide(p: ProjectStory): String = slide("#0B1A33", "#3A2466", "#FDE68A", null) {
+private fun TermReport.projectSlide(p: ProjectStory): String = slide("关于岱宗盒子", "#0B1A33", "#3A2466", "#FDE68A", null) {
     val born = p.bornDate
     fun day(s: String) = LocalDate.parse(s)
-    lead("sparkle", "关于岱宗盒子")
+    lead("sparkle", "尾页致谢 · 岱宗盒子")
     big("${born.year} 年 ${born.md()}", 34)
     body(buildString {
         // 2026-02-18 是农历正月初二
@@ -426,14 +459,14 @@ private fun TermReport.projectSlide(p: ProjectStory): String = slide("#0B1A33", 
         val after = p.releases.count { day(it.d) > d }
         // 安装日期按系统的首次安装时间，卸载重装会往后推，所以说「这一段」而不是「装上」
         note("heart", "你和它的这一段从 ${d.year} 年 ${d.md()}开始" + (then?.let { "，那时它还是 v${it.v}" } ?: "") +
-            (if (after > 0) "，之后又更新了 $after 个版本。" else "。"))
+            if (after > 0) "，之后又更新了 $after 个版本。" else "。")
     }
     if (p.stars.isNotEmpty()) {
         val dates = p.stars.map(::day)
         val marks = (listOf(1, 100, 500).filter { it < dates.size } + dates.size).distinct()
         starCurve(dates, born, maxOf(day(p.date), dates.last()), marks)
         val inTerm = dates.count { it in start..end }
-        note("star", "现在一共 ${dates.size} 颗星" + (if (inTerm > 0) "，其中 $inTerm 颗是这学期点的。" else "。"))
+        note("star", "现在一共 ${dates.size} 颗星" + if (inTerm > 0) "，其中 $inTerm 颗是这学期点的。" else "。")
     }
     note("user", "截至 ${day(p.date).md()}，${p.people} 位同学在 GitHub 上写过代码、提过问题或参与过讨论，" +
         "一共 ${p.commits} 次提交，${p.lateCommits} 次在凌晨。")
@@ -442,7 +475,7 @@ private fun TermReport.projectSlide(p: ProjectStory): String = slide("#0B1A33", 
 }
 
 /** 图书馆一页：只算本机攒下的预约卡（学校页面只列最近几张）。 */
-private fun librarySlide(l: LibraryStats): String = slide("#13283B", "#2F5D7C", "#BAE6FD", null) {
+private fun librarySlide(l: LibraryStats): String = slide("图书馆", "#13283B", "#2F5D7C", "#BAE6FD", null) {
     lead("building", "图书馆")
     body("这学期约了座位")
     count(l.bookings.toLong(), 64, suf = "次")
@@ -457,10 +490,11 @@ private fun librarySlide(l: LibraryStats): String = slide("#13283B", "#2F5D7C", 
     if (l.leaves > 0) note("coffee", "中途离开过 ${l.leaves} 次")
     if (l.missed > 0) note("alarm", "有 ${l.missed} 次没赶上签到")
     if (l.cancelled > 0) note("x", "取消了 ${l.cancelled} 次")
+    small("注：仅统计在这台手机上通过盒子保存过的预约记录")
 }
 
 /** 作业、学辅资料、空闲教室、考试，凑成一页。 */
-private fun studySlide(s: StudyStats): String = slide("#1A2A44", "#3B5B8C", "#A5F3FC", null) {
+private fun studySlide(s: StudyStats): String = slide("作业与考试", "#1A2A44", "#3B5B8C", "#A5F3FC", null) {
     lead("doc", "作业、资料与考试")
     if (s.submitted > 0) fact("思源交作业", "${s.submitted} 份", "doc")
     if (s.exams > 0) fact("考试", "${s.exams} 场", "calendar")
@@ -473,6 +507,9 @@ private fun studySlide(s: StudyStats): String = slide("#1A2A44", "#3B5B8C", "#A5
     s.topRoomBuilding?.let { (b, n) -> note("pin", "空教室查得最多的是$b，$n 次") }
     s.examSpan?.let { (a, b) -> note("calendar", "考试从 ${a.md()} 考到 ${b.md()}") }
     s.examPeak?.let { (d, n) -> note("flame", "${d.md()} 一天考了 $n 场") }
+    if (s.submitted + s.zyxfPreviews + s.zyxfDownloads + s.roomQueries > 0) {
+        small("注：作业、学辅与空教室统计基于本机盒子内的使用记录")
+    }
 }
 
 /** "2025-09" → 「9 月」 */
@@ -614,7 +651,7 @@ private class SlideBuilder {
         val large = if (span > 12) 1 else 0
         val ticks = (0 until 24).joinToString("") { h ->
             val (ax, ay) = pt(h.toFloat(), r + 10)
-            val (bx, by) = pt(h.toFloat(), r + (if (h % 6 == 0) 16 else 13))
+            val (bx, by) = pt(h.toFloat(), r + if (h % 6 == 0) 16 else 13)
             "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" class=\"tick${if (h % 6 == 0) " major" else ""}\"/>".format(ax, ay, bx, by)
         }
         val nums = listOf(0, 6, 12, 18).joinToString("") { h ->
@@ -665,12 +702,21 @@ private class SlideBuilder {
  * 一页：渐变底 + 漂浮装饰 + 顶部动画插画；[accent] 是本页的点缀色（图标、渐变字、进度条）。
  * 内容放在限宽的 `.wrap` 里，平板和横屏不会拉成一长条。
  */
-private fun slide(from: String, to: String, accent: String, hero: Hero?, build: SlideBuilder.() -> Unit): String {
+private fun slide(
+    toc: String,
+    from: String,
+    to: String,
+    accent: String,
+    hero: Hero?,
+    id: String? = null,
+    build: SlideBuilder.() -> Unit,
+): String {
     val builder = SlideBuilder().apply { build() }
     // 块多的页手机一屏放不下，先省掉顶部插画
     val art = hero?.takeIf { builder.items <= 9 }
     val content = builder.apply { flush() }.sb
-    return "<section style=\"background:linear-gradient(165deg,$from,$to);--a:$accent\">" +
+    val idAttr = id?.let { " id=\"${esc(it)}\"" }.orEmpty()
+    return "<section$idAttr data-toc=\"${esc(toc)}\" style=\"background:linear-gradient(165deg,$from,$to);--a:$accent\">" +
         decor("$from$to$accent".hashCode()) +
         "<div class=\"wrap\">${art?.let { "<div class=\"r hero\">${it.svg}</div>" }.orEmpty()}$content</div></section>"
 }
@@ -697,7 +743,7 @@ private fun decor(seed: Int): String {
         // 只撒在左右两侧的窄边里，不压正文
         repeat(8) { i ->
             val x = if (i % 2 == 0) rnd.nextInt(1, 7) else rnd.nextInt(90, 96)
-            val y = (i / 2) * 25 + rnd.nextInt(2, 20)
+            val y = i / 2 * 25 + rnd.nextInt(2, 20)
             val size = rnd.nextInt(10, 20)
             val dur = rnd.nextInt(6, 13)
             val delay = rnd.nextDouble(0.0, 4.0)
@@ -882,12 +928,12 @@ private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replac
 
 private const val CSS = """
 html,body{margin:0;height:100%;background:#101426;color:#fff;font-family:-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;-webkit-tap-highlight-color:transparent}
-main{height:100%;overflow-y:scroll;scroll-snap-type:y mandatory}
-section{position:relative;overflow:hidden;min-height:100vh;min-height:100dvh;scroll-snap-align:start;box-sizing:border-box;padding:max(env(safe-area-inset-top),56px) 22px max(env(safe-area-inset-bottom),36px);display:flex;flex-direction:column;justify-content:center}
+main{height:100%;overflow-y:scroll;scroll-snap-type:y proximity;scroll-behavior:smooth}
+section{position:relative;overflow-x:hidden;min-height:100vh;min-height:100dvh;scroll-snap-align:start;box-sizing:border-box;padding:max(env(safe-area-inset-top),var(--safe-top,84px)) 22px max(env(safe-area-inset-bottom),var(--safe-bottom,52px));display:flex;flex-direction:column;justify-content:center}
 section:not(.on) *{animation-play-state:paused!important}
 .r{position:relative;z-index:1;opacity:0;transform:translateY(24px);transition:opacity .6s ease,transform .6s cubic-bezier(.2,.8,.2,1)}
 section.on .r{opacity:1;transform:none}
-.bg{position:absolute;inset:0;z-index:0;pointer-events:none}
+.bg{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden}
 .bg>svg{position:absolute}
 .glow{position:absolute;border-radius:50%;background:radial-gradient(circle,var(--a),transparent 68%);opacity:.22;animation:drift 14s ease-in-out infinite}
 .g1{width:80vw;height:80vw;right:-30vw;top:-16vw}.g2{width:70vw;height:70vw;left:-30vw;bottom:-20vw;animation-delay:-7s;opacity:.14}
@@ -1018,7 +1064,7 @@ section.on .stars .ln{stroke-dashoffset:0}
 .hbar{margin:7px 0}.sec{margin:10px 0 2px}.quote{margin:10px 0 6px}
 }
 @media (max-height:740px){
-section{padding-top:max(env(safe-area-inset-top),48px);padding-bottom:max(env(safe-area-inset-bottom),28px)}
+section{padding-top:max(env(safe-area-inset-top),var(--safe-top,48px));padding-bottom:max(env(safe-area-inset-bottom),var(--safe-bottom,28px))}
 .art{width:124px;height:93px}.hero{margin:0}
 .tiles{gap:8px;margin:8px 0}.tile{padding:8px 10px;gap:8px}.tile .ic{width:18px;height:18px}
 .quote{margin:8px 0 6px;padding:11px 14px 11px 18px;font-size:15px}
@@ -1028,13 +1074,84 @@ section{padding-top:max(env(safe-area-inset-top),48px);padding-bottom:max(env(sa
 @media (max-width:350px){.tiles{grid-template-columns:1fr}.tile .v{font-size:15px}}
 @media (max-width:350px){.tile:last-child:nth-child(odd){grid-column:auto}}
 @media (min-width:600px){.wrap{max-width:560px}.tiles{grid-template-columns:repeat(3,1fr)}.tile:last-child:nth-child(odd){grid-column:auto}.art{width:200px;height:150px}}
+.icard{margin:8px 0;padding:13px 15px;border-radius:18px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.14)}
+.ic-h{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--a);margin-bottom:5px}
+.ic-b{font-size:15px;line-height:1.55;opacity:.95}
+.pbar{position:fixed;top:0;left:0;right:0;height:3px;z-index:30;background:rgba(255,255,255,.1);pointer-events:none}
+.pbar b{display:block;height:100%;width:0;background:linear-gradient(90deg,#A5B4FC,#FDE68A);transition:width .35s ease}
+.pnav{position:fixed;left:16px;bottom:max(env(safe-area-inset-bottom),16px);z-index:30;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:rgba(16,20,38,.58);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);color:rgba(255,255,255,.88);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer}
+.pnav .ptoc{opacity:.72;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drawer{position:fixed;inset:0;z-index:40;background:rgba(8,10,22,.64);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:none;align-items:flex-end;justify-content:center;padding:16px}
+.drawer.open{display:flex}
+.dpanel{width:100%;max-width:440px;max-height:70vh;display:flex;flex-direction:column;border-radius:22px;background:#1B1F3B;border:1px solid rgba(255,255,255,.14);padding:16px;box-sizing:border-box}
+.dhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:15px;font-weight:700}
+.dhead button{border:none;background:rgba(255,255,255,.12);color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer}
+.dlist{overflow-y:auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ditem{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:13px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.06);color:#fff;font-size:13px;text-align:left;cursor:pointer}
+.ditem.cur{background:rgba(165,180,252,.22);border-color:rgba(165,180,252,.55);font-weight:700}
+.ditem em{font-style:normal;opacity:.55;font-size:11px;font-variant-numeric:tabular-nums}
+.wm{position:fixed;left:0;right:0;bottom:14px;text-align:center;font-size:11px;letter-spacing:1.5px;color:rgba(255,255,255,.55);z-index:35;pointer-events:none;display:none}
+body.sharing .pbar,body.sharing .pnav,body.sharing .drawer,body.sharing .hint{display:none!important}
+body.sharing .wm{display:block}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.r{opacity:1!important;transform:none!important}section .vbars .bar{height:calc(var(--v) * 88px)}section .hbar .fill{width:calc(var(--v) * 100%)}section .seg i{width:var(--w)}section .hrs i{height:calc(var(--v) * 100%)}section .heat rect{opacity:1}}
 """
 
 private const val JS = """
 function countUp(el){var to=+el.dataset.count,t0=null;
 function step(t){if(!t0)t0=t;var p=Math.min(1,(t-t0)/1000);el.textContent=Math.round(to*(1-Math.pow(1-p,3)));if(p<1)requestAnimationFrame(step);}
 requestAnimationFrame(step);}
-var io=new IntersectionObserver(function(es){es.forEach(function(e){if(!e.isIntersecting)return;var s=e.target;if(s.classList.contains('on'))return;
-s.classList.add('on');s.querySelectorAll('[data-count]').forEach(countUp);});},{threshold:0.3});
-document.querySelectorAll('section').forEach(function(s){io.observe(s);});
+var secs=Array.prototype.slice.call(document.querySelectorAll('section'));
+var pfill=document.getElementById('pfill'),pidx=document.getElementById('pidx'),ptoc=document.getElementById('ptoc');
+var drawer=document.getElementById('drawer'),dlist=document.getElementById('dlist'),cur=0;
+function setActive(i){cur=i;var total=secs.length||1;
+if(pfill)pfill.style.width=((i+1)/total*100)+'%';
+if(pidx)pidx.textContent=(i+1)+' / '+total;
+if(ptoc)ptoc.textContent=secs[i].dataset.toc||'';
+if(dlist){Array.prototype.forEach.call(dlist.children,function(b,j){b.classList.toggle('cur',j===i);});}}
+var io=new IntersectionObserver(function(es){es.forEach(function(e){if(!e.isIntersecting)return;var s=e.target;
+var i=secs.indexOf(s);if(i>=0)setActive(i);
+if(s.classList.contains('on'))return;
+s.classList.add('on');s.querySelectorAll('[data-count]').forEach(countUp);});},{threshold:0.35});
+secs.forEach(function(s,i){io.observe(s);
+if(dlist){var b=document.createElement('button');b.type='button';b.className='ditem';
+b.innerHTML='<em>'+(i+1)+'</em><span>'+(s.dataset.toc||('第'+(i+1)+'页'))+'</span>';
+b.onclick=function(){setDrawer(false);s.scrollIntoView({behavior:'smooth'});};
+dlist.appendChild(b);}});
+if(secs.length)setActive(0);
+var pnav=document.getElementById('pnav'),dclose=document.getElementById('dclose');
+var deck=document.getElementById('deck');
+function setDrawer(open){
+  if(!drawer||drawer.classList.contains('open')===open)return;
+  if(pnav)pnav.setAttribute('aria-expanded',open?'true':'false');
+  if(open){
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden','false');
+    var first=(dlist&&dlist.querySelector('button'))||dclose;
+    if(first)first.focus();
+  }
+  if(deck)deck.toggleAttribute('inert',open);
+  if(pnav)pnav.toggleAttribute('inert',open);
+  if(!open){
+    if(pnav&&!document.body.classList.contains('sharing'))pnav.focus();
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden','true');
+  }
+}
+if(pnav&&drawer)pnav.onclick=function(){setDrawer(true);};
+if(dclose&&drawer)dclose.onclick=function(){setDrawer(false);};
+if(drawer)drawer.onclick=function(e){if(e.target===drawer)setDrawer(false);};
+if(drawer)document.addEventListener('keydown',function(e){
+  if(!drawer.classList.contains('open'))return;
+  if(e.key==='Escape'){e.preventDefault();setDrawer(false);return;}
+  if(e.key!=='Tab')return;
+  var buttons=drawer.querySelectorAll('button:not([disabled])');
+  if(!buttons.length)return;
+  var first=buttons[0],last=buttons[buttons.length-1],active=document.activeElement;
+  if(!drawer.contains(active)||(e.shiftKey?active===first:active===last)){
+    e.preventDefault();
+    (e.shiftKey?last:first).focus();
+  }
+});
+window.__setShareMode=function(on){document.body.classList.toggle('sharing',!!on);setDrawer(false);};
+window.__scrollToPoster=function(){var p=document.getElementById('poster-slide');if(p){p.scrollIntoView({behavior:'smooth'});return true;}return false;};
 """
