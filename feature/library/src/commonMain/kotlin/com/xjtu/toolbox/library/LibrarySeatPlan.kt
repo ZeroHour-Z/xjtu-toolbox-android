@@ -9,8 +9,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.displayCutoutPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -777,10 +785,8 @@ fun SeatPlanLandscapeWorkspace(
         layout?.seats?.filter { it.available && it.seatId in favorites }.orEmpty()
     }
     val floorBounds = remember(floor) { floor?.first?.seats?.takeIf { it.isNotEmpty() }?.let(::paddedBounds) }
-    val hasFloor = floor != null && floorBounds != null
     val switchable = pickableAreas.size > 1
-    var floorOpen by remember { mutableStateOf(false) }
-    var areaMenuOpen by remember { mutableStateOf(false) }
+    var areaOpen by remember { mutableStateOf(false) }
 
     fun focusSeat(seatId: String) {
         selected = seatId
@@ -792,7 +798,10 @@ fun SeatPlanLandscapeWorkspace(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().background(com.xjtu.toolbox.ui.components.AppCardColor)) {
-        val sidebarWidth = (maxWidth * 0.30f).coerceIn(220.dp, 288.dp)
+        // 侧栏贴着右边缘：只让右侧（挖孔 / 三键导航）和上下的系统区，左侧挖孔与它无关
+        val endInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.End)
+        val endInset = endInsets.asPaddingValues().calculateEndPadding(LocalLayoutDirection.current)
+        val sidebarWidth = (maxWidth * 0.32f).coerceIn(240.dp, 320.dp) + endInset
         Row(Modifier.fillMaxSize()) {
             // ── 左侧主区域：座位图铺满 ──
             androidx.compose.foundation.layout.Box(
@@ -843,16 +852,28 @@ fun SeatPlanLandscapeWorkspace(
                             allowSingleFingerPanAlways = true,
                             modifier = Modifier.fillMaxSize().clipToBounds(),
                         )
-                        // 左上角：热力图开关（避开挖孔与状态栏）
-                        HeatToggle(
-                            on = heatOn,
-                            onImage = true,
-                            modifier = Modifier
+                        // 左上角：热力图开关（避开挖孔与状态栏）；侧栏收起时把区域名补在旁边
+                        Row(
+                            Modifier
                                 .align(Alignment.TopStart)
                                 .statusBarsPadding()
-                                .displayCutoutPadding()
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
                                 .padding(10.dp),
-                        ) { heatOn = !heatOn }
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            HeatToggle(on = heatOn, onImage = true) { heatOn = !heatOn }
+                            if (collapsed && areaName.isNotBlank()) Text(
+                                areaName,
+                                style = MiuixTheme.textStyles.footnote1,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.38f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
 
@@ -861,6 +882,7 @@ fun SeatPlanLandscapeWorkspace(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
+                        .padding(end = if (collapsed) endInset else 0.dp)
                         .padding(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -904,77 +926,55 @@ fun SeatPlanLandscapeWorkspace(
                             .fillMaxHeight()
                             .background(com.xjtu.toolbox.ui.components.AppCardColor)
                             .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .displayCutoutPadding(),
+                            .windowInsetsPadding(
+                                WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical),
+                            )
+                            .padding(end = endInset),
                     ) {
-                        // 1. 顶部筛选区：区域切换 + 工具图标 + 楼层胶囊
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Row(
+                        // 1. 顶部筛选区：空闲数 + 工具图标、区域名（独占一行）、楼层胶囊
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            if (freeText != null || sidebarHeaderActions != null) Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(enabled = switchable) {
-                                                if (hasFloor) floorOpen = !floorOpen else areaMenuOpen = true
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                areaName.ifBlank { "选择区域" },
-                                                style = MiuixTheme.textStyles.body2,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (switchable) {
-                                                val turn by androidx.compose.animation.core.animateFloatAsState(
-                                                    if (floorOpen || areaMenuOpen) 180f else 0f,
-                                                    label = "landscapeAreaChevron",
-                                                )
-                                                Icon(
-                                                    Icons.Default.ExpandMore,
-                                                    contentDescription = if (floorOpen || areaMenuOpen) "收起" else "换区域",
-                                                    tint = primary,
-                                                    modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn },
-                                                )
-                                            }
-                                        }
-                                        if (freeText != null) {
-                                            Text(
-                                                freeText,
-                                                style = MiuixTheme.textStyles.footnote2,
-                                                color = muted,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                    if (!hasFloor) com.xjtu.toolbox.ui.components.AppDropdownMenu(
-                                        expanded = areaMenuOpen,
-                                        onDismissRequest = { areaMenuOpen = false },
-                                        morph = com.xjtu.toolbox.ui.components.MenuMorph.FromRow,
-                                    ) {
-                                        pickableAreas.forEach { code ->
-                                            com.xjtu.toolbox.ui.components.AppDropdownOption(
-                                                text = areaNames[code] ?: code,
-                                                selected = code == selectedAreaCode,
-                                                onClick = { areaMenuOpen = false; onPickArea(code) },
-                                            )
-                                        }
-                                    }
-                                }
-                                if (sidebarHeaderActions != null) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        sidebarHeaderActions()
-                                    }
+                                // 「空闲 128 / 260」拆两行：旁边三颗按钮占去大半宽度
+                                Text(
+                                    freeText.orEmpty().replaceFirst(' ', '\n'),
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = muted,
+                                    maxLines = 2,
+                                    softWrap = false,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                sidebarHeaderActions?.invoke(this)
+                            }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = switchable) { areaOpen = !areaOpen }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    areaName.ifBlank { "选择区域" },
+                                    style = MiuixTheme.textStyles.body1,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (switchable) {
+                                    val turn by androidx.compose.animation.core.animateFloatAsState(
+                                        if (areaOpen) 180f else 0f,
+                                        label = "landscapeAreaChevron",
+                                    )
+                                    Icon(
+                                        Icons.Default.ExpandMore,
+                                        contentDescription = if (areaOpen) "收起" else "换区域",
+                                        tint = primary,
+                                        modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = turn },
+                                    )
                                 }
                             }
 
@@ -999,7 +999,7 @@ fun SeatPlanLandscapeWorkspace(
                                                 .background(if (active) primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
                                                 .clickable {
                                                     if (!active) {
-                                                        floorOpen = false
+                                                        areaOpen = false
                                                         onSelectFloor(code)
                                                     }
                                                 }
@@ -1009,31 +1009,6 @@ fun SeatPlanLandscapeWorkspace(
                                 }
                             }
 
-                            // 整层小图展开点选区域
-                            AnimatedVisibility(
-                                visible = floorOpen && hasFloor,
-                                enter = androidx.compose.animation.expandVertically() + fadeIn(),
-                                exit = androidx.compose.animation.shrinkVertically() + fadeOut(),
-                            ) {
-                                val f = floor
-                                val b = floorBounds
-                                if (f != null && b != null) FloorPlanView(
-                                    layout = f.first,
-                                    images = f.second,
-                                    bounds = b,
-                                    pickable = pickableAreas,
-                                    selectedArea = selectedAreaCode,
-                                    onPick = {
-                                        onPickArea(it)
-                                        floorOpen = false
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .height(126.dp),
-                                )
-                            }
                         }
 
                         if (loading && layout != null) {
@@ -1056,6 +1031,41 @@ fun SeatPlanLandscapeWorkspace(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            // 换区域：先列名字，再给整层小图；放在滚动区里，矮屏也能全看到
+                            if (areaOpen && switchable) {
+                                val pickArea: (String) -> Unit = { areaOpen = false; onPickArea(it) }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    pickableAreas.forEach { code ->
+                                        val active = code == selectedAreaCode
+                                        Text(
+                                            areaNames[code] ?: code,
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (active) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (active) primary else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                                .clickable { pickArea(code) }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                                if (floor != null && floorBounds != null) FloorPlanView(
+                                    layout = floor.first,
+                                    images = floor.second,
+                                    bounds = floorBounds,
+                                    pickable = pickableAreas,
+                                    selectedArea = selectedAreaCode,
+                                    onPick = pickArea,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .height(140.dp),
+                                )
+                            }
                             if (seat != null) {
                                 val isFav = seat.seatId in favorites
                                 Row(
@@ -1251,7 +1261,7 @@ private fun CompactBookingCard(
                     booking.statusText?.let { if (isNotEmpty()) append(" · "); append(it) }
                 }
                 if (sub.isNotBlank()) {
-                    Text(sub, style = MiuixTheme.textStyles.footnote2, color = muted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(sub, style = MiuixTheme.textStyles.footnote2, color = muted, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
         }
