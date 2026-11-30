@@ -433,7 +433,7 @@ fun TermReport.toHtml(topInsetPx: Int = 84, bottomInsetPx: Int = 52): String {
 <div class="pbar"><b id="pfill"></b></div>
 <main id="deck">${slides.joinToString("")}</main>
 <button id="pnav" class="pnav" type="button" aria-label="章节目录" aria-controls="drawer" aria-expanded="false"><span id="pidx">1 / ${slides.size}</span><span class="ptoc" id="ptoc">封面</span></button>
-<div id="drawer" class="drawer" aria-hidden="true"><div class="dpanel"><div class="dhead"><span>章节目录</span><button id="dclose" type="button">关闭</button></div><div id="dlist" class="dlist"></div></div></div>
+<div id="drawer" class="drawer" aria-hidden="true"><div class="dpanel" role="dialog" aria-modal="true" aria-labelledby="dtitle"><div class="dhead"><span id="dtitle">章节目录</span><button id="dclose" type="button">关闭</button></div><div id="dlist" class="dlist"></div></div></div>
 <div id="wm" class="wm">${esc(termName)} · 岱宗盒子 学期总结</div>
 <script>$JS</script></body></html>"""
 }
@@ -1119,18 +1119,39 @@ b.onclick=function(){setDrawer(false);s.scrollIntoView({behavior:'smooth'});};
 dlist.appendChild(b);}});
 if(secs.length)setActive(0);
 var pnav=document.getElementById('pnav'),dclose=document.getElementById('dclose');
+var deck=document.getElementById('deck');
 function setDrawer(open){
-  if(!drawer)return;
-  drawer.classList.toggle('open',open);
-  drawer.setAttribute('aria-hidden',open?'false':'true');
+  if(!drawer||drawer.classList.contains('open')===open)return;
   if(pnav)pnav.setAttribute('aria-expanded',open?'true':'false');
-  if(open){var first=dlist&&dlist.querySelector('button');if(first)first.focus();}
-  else if(pnav)pnav.focus();
+  if(open){
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden','false');
+    var first=(dlist&&dlist.querySelector('button'))||dclose;
+    if(first)first.focus();
+  }
+  if(deck)deck.toggleAttribute('inert',open);
+  if(pnav)pnav.toggleAttribute('inert',open);
+  if(!open){
+    if(pnav&&!document.body.classList.contains('sharing'))pnav.focus();
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden','true');
+  }
 }
 if(pnav&&drawer)pnav.onclick=function(){setDrawer(true);};
 if(dclose&&drawer)dclose.onclick=function(){setDrawer(false);};
 if(drawer)drawer.onclick=function(e){if(e.target===drawer)setDrawer(false);};
-if(drawer)document.addEventListener('keydown',function(e){if(e.key==='Escape'&&drawer.classList.contains('open'))setDrawer(false);});
+if(drawer)document.addEventListener('keydown',function(e){
+  if(!drawer.classList.contains('open'))return;
+  if(e.key==='Escape'){e.preventDefault();setDrawer(false);return;}
+  if(e.key!=='Tab')return;
+  var buttons=drawer.querySelectorAll('button:not([disabled])');
+  if(!buttons.length)return;
+  var first=buttons[0],last=buttons[buttons.length-1],active=document.activeElement;
+  if(!drawer.contains(active)||(e.shiftKey?active===first:active===last)){
+    e.preventDefault();
+    (e.shiftKey?last:first).focus();
+  }
+});
 window.__setShareMode=function(on){document.body.classList.toggle('sharing',!!on);setDrawer(false);};
 window.__scrollToPoster=function(){var p=document.getElementById('poster-slide');if(p){p.scrollIntoView({behavior:'smooth'});return true;}return false;};
 """
