@@ -7,6 +7,7 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -18,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * XJTULogin 的 init 阶段可直接 SSO 跳过登录表单（0 RTT）。
  *
  * 安全性：Android 上仍是 AES-256 加密存储（`SecurePrefs`），与 CredentialStore 同级别；
- * 桌面端是 `0600` 权限的落盘文件（见 `:data` 的 `platform/SecureStore.kt`）。
+ * 桌面端 Windows 用 DPAPI 加密，其余平台是 `0600` 权限的明文文件。
  * 线程安全：ConcurrentHashMap + synchronized write。
  *
  * 构造参数从 `Context + 文件名` 换成**只要文件名**：存储由 `:data` 的平台缝按名字给出，
@@ -39,8 +40,28 @@ class PersistentCookieJar(private val prefsName: String = PREFS_NAME) : CookieJa
         val store: KeyValueStore by lazy(openStore)
         val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
         @Volatile var loaded = false
-        @Volatile var savePending = false
-        lateinit var saveTask: Runnable
+
+        // 不与写盘共用锁：写盘要加密，登记任务的请求线程不能等它
+        private val scheduleLock = Any()
+        private var pendingSave: ScheduledFuture<*>? = null
+
+        fun scheduleSave(save: () -> Unit) {
+            synchronized(scheduleLock) {
+                if (pendingSave != null) return
+                pendingSave = saveScheduler.schedule({
+                    synchronized(scheduleLock) { pendingSave = null }
+                    save()
+                }, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        /** 按 future 取消：线程池会包装任务，`remove(Runnable)` 匹配不上。 */
+        fun cancelSave() {
+            synchronized(scheduleLock) {
+                pendingSave?.cancel(false)
+                pendingSave = null
+            }
+        }
     }
 
     companion object {
@@ -55,24 +76,17 @@ class PersistentCookieJar(private val prefsName: String = PREFS_NAME) : CookieJa
         internal fun hostMatches(host: String, cookie: Cookie): Boolean =
             host == cookie.domain || (!cookie.hostOnly && host.endsWith(".${cookie.domain}"))
 
-        // [性能] 必须在后台线程写：saveToDisk 会把整个 cookie 表做 AES-256 加密再落盘，
-        // 登录链路上每 500ms 触发一次。挂在主线程 Looper 上会周期性阻塞 UI 帧。
-        // 全进程共用一条线程——以前每个 jar 实例起一条且从不退出，切一次账号漏一条。
-        //
-        // 从 `android.os.Handler` 换成 `ScheduledThreadPoolExecutor`：语义一样（延时执行 +
-        // 可撤销），但 `java.util.concurrent` 在桌面端也有；Handler 只在 Android 上存在。
+        /** 带 Secure 的 cookie 不随明文 HTTP 发出。 */
+        internal fun schemeAllowed(url: HttpUrl, cookie: Cookie): Boolean = !cookie.secure || url.isHttps
+
+        // [性能] 必须在后台线程写：saveToDisk 会把整个 cookie 表加密再落盘。全进程共用一条线程。
         private val saveScheduler by lazy {
             ScheduledThreadPoolExecutor(1) { r -> Thread(r, "cookie-jar-io").apply { isDaemon = true } }
         }
     }
 
     private val state: Shared = shared.getOrPut(prefsName) {
-        Shared { secureKeyValueStore(prefsName) }.also { st ->
-            st.saveTask = Runnable {
-                st.savePending = false
-                saveToDisk(st)
-            }
-        }
+        Shared { secureKeyValueStore(prefsName) }
     }
     private val store: KeyValueStore get() = state.store
     private val cookieStore get() = state.cookieStore
@@ -90,17 +104,11 @@ class PersistentCookieJar(private val prefsName: String = PREFS_NAME) : CookieJa
     }
 
     // 防抖写盘：避免 CAS 登录链路中 5-10 次重定向每次都触发加密写入。
-    private fun scheduleSaveToDisk() {
-        if (!state.savePending) {
-            state.savePending = true
-            saveScheduler.schedule(state.saveTask, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
-        }
-    }
+    private fun scheduleSaveToDisk() = state.scheduleSave { saveToDisk(state) }
 
     /** 立即写盘（用于 clear / 应用退出前） */
     fun flushToDisk() {
-        saveScheduler.remove(state.saveTask)
-        state.savePending = false
+        state.cancelSave()
         saveToDisk(state)
     }
 
@@ -132,7 +140,7 @@ class PersistentCookieJar(private val prefsName: String = PREFS_NAME) : CookieJa
                     val c = iter.next()
                     if (c.expiresAt <= now) {
                         iter.remove() // 过期清理
-                    } else if (hostMatches(url.host, c) && pathMatch(url.encodedPath, c.path)) {
+                    } else if (hostMatches(url.host, c) && schemeAllowed(url, c) && pathMatch(url.encodedPath, c.path)) {
                         result.add(c)
                     }
                 }
@@ -167,8 +175,7 @@ class PersistentCookieJar(private val prefsName: String = PREFS_NAME) : CookieJa
 
     /** 清空所有 cookie（登出时使用） */
     fun clear() {
-        saveScheduler.remove(state.saveTask)
-        state.savePending = false
+        state.cancelSave()
         synchronized(state) {
             cookieStore.clear()
             store.clear()
