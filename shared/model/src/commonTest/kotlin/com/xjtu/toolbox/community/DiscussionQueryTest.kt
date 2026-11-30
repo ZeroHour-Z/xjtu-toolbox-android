@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 class DiscussionQueryTest {
     private val general = GithubDiscussionCategory("c1", "综合讨论", false, "general")
-    private val notice = GithubDiscussionCategory("c2", "Announcements", false, ANNOUNCEMENT_SLUG)
+    private val notice = GithubDiscussionCategory(ANNOUNCEMENT_CATEGORY_ID, "通知公告", false, "通知公告")
 
     @Test
     fun searchTextCombinesStateAuthorCategoryAndSort() {
