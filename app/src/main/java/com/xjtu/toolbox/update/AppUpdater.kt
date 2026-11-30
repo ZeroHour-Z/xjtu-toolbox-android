@@ -32,17 +32,17 @@ data class AppUpdateInfo(
     val notes: String,
     val downloadUrl: String,
     val releaseUrl: String,
-    val channel: String = AppUpdater.CHANNEL_ALIYUN,
+    val channel: String = AppUpdater.CHANNEL_CLOUDFLARE,
     val channelLabel: String = AppUpdater.channelLabel(channel),
     val isPreview: Boolean = false,
     val sha256: String? = null,  // 小写十六进制，不带前缀
     val publishedAtMillis: Long = 0,
     val versionCode: Int = 0,
-    /** 阿里云清单里的备用下载地址，主地址失败时依次尝试。 */
+    /** 清单里的备用下载地址，主地址失败时依次尝试。 */
     val mirrors: List<String> = emptyList(),
 )
 
-/** 阿里云 OSS 上的 stable.json / preview.json 结构。 */
+/** Cloudflare R2 上的 stable.json / preview.json 结构。 */
 @Serializable
 data class UpdateManifest(
     val schema: Int = 0,
@@ -59,21 +59,17 @@ data class UpdateManifest(
 )
 
 object AppUpdater {
-    const val CHANNEL_ALIYUN = "aliyun"
     const val CHANNEL_CLOUDFLARE = "cloudflare"
     const val CHANNEL_GITHUB = "github"
-    const val OSS_BASE_URL = "https://dzhz.zyxf.top/xjtu-toolbox"
     const val R2_BASE_URL = "https://dl.dzhz.top"
     const val AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
 
     val channelKeys = listOf(
-        CHANNEL_ALIYUN,
         CHANNEL_CLOUDFLARE,
         CHANNEL_GITHUB,
     )
 
     val channelLabels = listOf(
-        "阿里云",
         "Cloudflare",
         "GitHub",
     )
@@ -85,7 +81,7 @@ object AppUpdater {
         .followSslRedirects(true)
         .build()
 
-    /** 清单很小，不能像 APK 下载一样等 120 秒；OSS / R2 不可用时尽快回退。 */
+    /** 清单很小，不能像 APK 下载一样等 120 秒；R2 不可用时尽快回退。 */
     private val manifestClient = HttpClients.base.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -97,19 +93,14 @@ object AppUpdater {
 
 
     fun normalizeChannel(channel: String?): String = when (channel?.trim()?.lowercase()) {
-        // 旧版本的 stable/beta 和已下线的 Gitee 都走默认渠道阿里云。
-        CHANNEL_CLOUDFLARE, "r2", "cf" -> CHANNEL_CLOUDFLARE
         CHANNEL_GITHUB, "github_latest" -> CHANNEL_GITHUB
-        else -> CHANNEL_ALIYUN
+        // 旧版本的 stable/beta、已下线的 Gitee 和阿里云都走默认渠道。
+        else -> CHANNEL_CLOUDFLARE
     }
 
-    fun channelLabel(channel: String?): String = when (normalizeChannel(channel)) {
-        CHANNEL_CLOUDFLARE -> "Cloudflare"
-        CHANNEL_GITHUB -> "GitHub"
-        else -> "阿里云"
-    }
+    fun channelLabel(channel: String?): String = channelLabels[channelKeys.indexOf(normalizeChannel(channel))]
 
-    /** 阿里云 / Cloudflare 清单自带 releaseUrl；拿不到时都用 GitHub 发布页兜底。 */
+    /** 清单自带 releaseUrl；拿不到时用 GitHub 发布页兜底。 */
     @Suppress("UNUSED_PARAMETER")
     fun releasesPageUrl(channel: String): String = "https://github.com/xjtu-dzhz/dzhz/releases/latest"
 
@@ -121,33 +112,20 @@ object AppUpdater {
         channel: String,
         includePreview: Boolean = false,
     ): AppUpdateInfo = withContext(Dispatchers.IO) {
-        when (val normalized = normalizeChannel(channel)) {
-            CHANNEL_ALIYUN, CHANNEL_CLOUDFLARE -> {
-                val baseUrl = if (normalized == CHANNEL_CLOUDFLARE) R2_BASE_URL else OSS_BASE_URL
-                fetchManifestChannel(baseUrl, normalized, includePreview)
-                    ?: fetchFallbackLatest(includePreview)
-                    ?: error("检查更新失败")
-            }
-            else -> fetchGithubLatest(includePreview)
-        }
+        if (normalizeChannel(channel) == CHANNEL_GITHUB) fetchGithubLatest(includePreview)
+        else fetchCloudflareLatest(includePreview)
+            ?: fetchFallbackLatest(includePreview)
+            ?: error("检查更新失败")
     }
 
     private suspend fun fetchFallbackLatest(includePreview: Boolean): AppUpdateInfo? =
         runCatching { fetchGithubLatest(includePreview) }.getOrNull()
 
     /** 清单不可用或字段非法时返回 null，交给 GitHub 兜底。 */
-    private fun fetchManifestChannel(
-        baseUrl: String,
-        channel: String,
-        includePreview: Boolean,
-    ): AppUpdateInfo? {
-        val stable = fetchOssManifest("$baseUrl/stable.json")
-        val preview = if (includePreview) {
-            fetchOssManifest("$baseUrl/preview.json")
-        } else {
-            null
-        }
-        return pickNewestManifest(stable, preview)?.toUpdateInfo(channel)
+    private fun fetchCloudflareLatest(includePreview: Boolean): AppUpdateInfo? {
+        val stable = fetchManifest("$R2_BASE_URL/stable.json")
+        val preview = if (includePreview) fetchManifest("$R2_BASE_URL/preview.json") else null
+        return pickNewestManifest(stable, preview)?.toUpdateInfo(CHANNEL_CLOUDFLARE)
     }
 
     internal fun pickNewestManifest(a: UpdateManifest?, b: UpdateManifest?): UpdateManifest? =
@@ -178,7 +156,7 @@ object AppUpdater {
         mirrors = mirrors.filter { it.startsWith("https://") }.distinct(),
     )
 
-    private fun fetchOssManifest(url: String): UpdateManifest? {
+    private fun fetchManifest(url: String): UpdateManifest? {
         return try {
             val body = manifestClient.newCall(
                 Request.Builder()
@@ -190,14 +168,14 @@ object AppUpdater {
                 if (!response.isSuccessful) return null
                 response.body?.string() ?: return null
             }
-            parseOssManifest(body)
+            parseManifest(body)
         } catch (_: Exception) {
             null
         }
     }
 
     /** 解析并校验清单；测试也直接用它。 */
-    internal fun parseOssManifest(body: String): UpdateManifest? = runCatching {
+    internal fun parseManifest(body: String): UpdateManifest? = runCatching {
         val manifest = AppJson.decodeFromString<UpdateManifest>(body)
         require(manifest.schema == 1) { "unsupported manifest schema" }
         require(manifest.versionName.isNotBlank()) { "versionName missing" }

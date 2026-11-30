@@ -386,6 +386,7 @@ jobs:
           echo "OSS primary publish verified"
 
       - name: Publish stable to Cloudflare R2
+        id: r2_publish
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
         timeout-minutes: 8
@@ -698,6 +699,7 @@ jobs:
           echo "OSS preview publish verified"
 
       - name: Publish preview to Cloudflare R2
+        id: r2_preview_publish
         if: env.PUBLISH_PREVIEW == 'true'
         continue-on-error: true
         timeout-minutes: 8
@@ -799,6 +801,15 @@ jobs:
         if: env.PUBLISH_PREVIEW == 'true' && steps.oss_preview_publish.outcome != 'success'
         run: |
           echo "::error::OSS preview publish failed; GitHub pre-release fallback was published. Re-run the workflow to fix OSS."
+          exit 1
+
+      # R2 是客户端默认渠道，没传上去用户就收不到这一版
+      - name: Fail if R2 publish failed
+        if: >-
+          (github.ref == 'refs/heads/main' && steps.r2_publish.outcome != 'success') ||
+          (env.PUBLISH_PREVIEW == 'true' && steps.r2_preview_publish.outcome != 'success')
+        run: |
+          echo "::error::R2 publish failed; the default update channel still serves the previous version. Re-run the workflow to fix R2."
           exit 1
 
   # ── 正式版的桌面两端：安卓 Release 发出后再出包，挂到同一个 Release，不上 OSS ──

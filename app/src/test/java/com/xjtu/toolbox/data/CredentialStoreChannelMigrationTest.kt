@@ -13,12 +13,17 @@ import org.robolectric.annotation.Config
 class CredentialStoreChannelMigrationTest {
 
     @Test
-    fun giteeAlwaysFallsBackToAliyun() {
-        val store = CredentialStore(RuntimeEnvironment.getApplication())
+    fun retiredChannelsFallBackToCloudflare() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = CredentialStore(app)
+        assertEquals(AppUpdater.CHANNEL_CLOUDFLARE, store.updateChannel)
 
-        // Gitee 已下线：旧版本存下的 gitee 一律落到阿里云。
-        store.updateChannel = "gitee"
-        assertEquals(AppUpdater.CHANNEL_ALIYUN, store.updateChannel)
+        // Gitee、阿里云已下线：旧版本存下的值一律落到 Cloudflare。
+        for (retired in listOf("gitee", "aliyun")) {
+            store.updateChannel = AppUpdater.CHANNEL_GITHUB
+            store.updateChannel = retired
+            assertEquals(AppUpdater.CHANNEL_CLOUDFLARE, store.updateChannel)
+        }
 
         store.updateChannel = AppUpdater.CHANNEL_GITHUB
         assertEquals(AppUpdater.CHANNEL_GITHUB, store.updateChannel)

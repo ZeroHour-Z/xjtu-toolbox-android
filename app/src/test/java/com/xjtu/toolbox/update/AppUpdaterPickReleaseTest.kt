@@ -147,8 +147,8 @@ class AppUpdaterPickReleaseTest {
     """.trimIndent()
 
     @Test
-    fun aliyunManifestParses() {
-        val manifest = AppUpdater.parseOssManifest(validManifestJson())
+    fun manifestParses() {
+        val manifest = AppUpdater.parseManifest(validManifestJson())
         assertNotNull(manifest)
         assertEquals("5.2.2", manifest!!.versionName)
         assertEquals(92, manifest.versionCode)
@@ -156,9 +156,9 @@ class AppUpdaterPickReleaseTest {
     }
 
     @Test
-    fun aliyunManifestIgnoresLegacyRolloutField() {
+    fun manifestIgnoresLegacyRolloutField() {
         // 旧清单仍带 rollout: 0；新客户端不再解析这个字段，不能因此拒绝清单。
-        val manifest = AppUpdater.parseOssManifest(
+        val manifest = AppUpdater.parseManifest(
             validManifestJson().replace("\"publishedAt\"", "\"rollout\": 0,\n          \"publishedAt\"")
         )
         assertNotNull(manifest)
@@ -166,12 +166,12 @@ class AppUpdaterPickReleaseTest {
     }
 
     @Test
-    fun aliyunManifestRejectsBadShaAndHttpUrl() {
+    fun manifestRejectsBadShaAndHttpUrl() {
         val valid = validManifestJson()
-        assertNotNull(AppUpdater.parseOssManifest(valid))
-        assertNull(AppUpdater.parseOssManifest(valid.replace("a".repeat(64), "short")))
+        assertNotNull(AppUpdater.parseManifest(valid))
+        assertNull(AppUpdater.parseManifest(valid.replace("a".repeat(64), "short")))
         assertNull(
-            AppUpdater.parseOssManifest(
+            AppUpdater.parseManifest(
                 valid.replace("https://dzhz.zyxf.top", "http://dzhz.zyxf.top")
             )
         )
@@ -198,16 +198,13 @@ class AppUpdaterPickReleaseTest {
     }
 
     @Test
-    fun aliyunChannelLabelAndNormalization() {
-        assertEquals("阿里云", AppUpdater.channelLabel(AppUpdater.CHANNEL_ALIYUN))
+    fun channelLabelAndNormalization() {
         assertEquals("Cloudflare", AppUpdater.channelLabel(AppUpdater.CHANNEL_CLOUDFLARE))
         assertEquals("GitHub", AppUpdater.channelLabel(AppUpdater.CHANNEL_GITHUB))
-        assertEquals(AppUpdater.CHANNEL_ALIYUN, AppUpdater.normalizeChannel("oss"))
-        assertEquals(AppUpdater.CHANNEL_ALIYUN, AppUpdater.normalizeChannel("stable"))
-        assertEquals(AppUpdater.CHANNEL_CLOUDFLARE, AppUpdater.normalizeChannel("r2"))
-        assertEquals(AppUpdater.CHANNEL_CLOUDFLARE, AppUpdater.normalizeChannel("cf"))
-        assertEquals(AppUpdater.CHANNEL_CLOUDFLARE, AppUpdater.normalizeChannel("Cloudflare"))
-        assertEquals(AppUpdater.CHANNEL_ALIYUN, AppUpdater.normalizeChannel("gitee"))
+        for (value in listOf(null, "", "aliyun", "oss", "stable", "gitee", "r2", "Cloudflare")) {
+            assertEquals(AppUpdater.CHANNEL_CLOUDFLARE, AppUpdater.normalizeChannel(value))
+        }
+        assertEquals(AppUpdater.CHANNEL_GITHUB, AppUpdater.normalizeChannel("github_latest"))
         assertEquals(AppUpdater.channelKeys.size, AppUpdater.channelLabels.size)
     }
 }

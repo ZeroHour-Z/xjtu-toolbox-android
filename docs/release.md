@@ -74,7 +74,7 @@ CDN（`dzhz.zyxf.top`，阿里云 ESA）的缓存以线上规则为准（2026-11
 
 ## Cloudflare R2 更新渠道
 
-客户端更新渠道可选 `阿里云`（默认）、`Cloudflare`、`GitHub`（Gitee 已下线，旧设置自动落到阿里云）。其中 `Cloudflare` 渠道读取 R2 自定义域名 `https://dl.dzhz.top`（桶 `dzhz-releases`，对象路径不带 `xjtu-toolbox/` 前缀，直接为 `stable.json`、`preview.json`、`apk/...`、`history/...`）。
+客户端更新渠道可选 `Cloudflare`（默认）、`GitHub`（Gitee、阿里云已下线，旧设置自动落到 Cloudflare）。6.2.x 及更早的客户端仍读 OSS 上的 `stable.json`，所以发版时 OSS 那份照常发布。`Cloudflare` 渠道读取 R2 自定义域名 `https://dl.dzhz.top`（桶 `dzhz-releases`，对象路径不带 `xjtu-toolbox/` 前缀，直接为 `stable.json`、`preview.json`、`apk/...`、`history/...`）。
 
 CI 通过 [`.github/scripts/r2_publish.py`](../.github/scripts/r2_publish.py) 同步正式版与预览版，预览版同样仅保留最近 5 个版本目录；以下 secrets 任一未配置时自动跳过、不影响发版：
 
