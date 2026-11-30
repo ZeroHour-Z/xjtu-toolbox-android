@@ -97,10 +97,10 @@ import com.xjtu.toolbox.jwapp.appJwappScoreCache
 import com.xjtu.toolbox.library.AppLibrarySource
 import com.xjtu.toolbox.library.LibraryScreen
 import com.xjtu.toolbox.library.LibraryStatus
-import com.xjtu.toolbox.lms.AppLmsCache
 import com.xjtu.toolbox.lms.AppLmsSink
 import com.xjtu.toolbox.lms.AppLmsSource
 import com.xjtu.toolbox.lms.LmsScreen
+import com.xjtu.toolbox.lms.StoreLmsCache
 import com.xjtu.toolbox.main.AgentRoutePage
 import com.xjtu.toolbox.main.AppRouter
 import com.xjtu.toolbox.main.ScheduleRoutePage
@@ -387,7 +387,13 @@ fun NavEntryBuilder.appPageEntries(
         }
         page<AppRoute.SsActivity>(transition = expand(AppRoute.SsActivity::class)) {
             WithSite(com.xjtu.toolbox.auth.SsSession.SITE_KEY) {
-                com.xjtu.toolbox.ss.SsActivityScreen(site = it, onBack = back, onOpenWeb = { url -> router.open(AppRoute.Browser(url)) })
+                val locationContext = androidx.compose.ui.platform.LocalContext.current
+                com.xjtu.toolbox.ss.SsActivityScreen(
+                    site = it,
+                    onBack = back,
+                    onOpenWeb = { url -> router.open(AppRoute.Browser(url)) },
+                    locate = { com.xjtu.toolbox.agent.AgentLocation.current(locationContext) },
+                )
             }
         }
         page<AppRoute.SuperApp>(transition = expand(AppRoute.SuperApp::class)) {
@@ -546,7 +552,9 @@ fun NavEntryBuilder.appPageEntries(
                     onBack = back,
                     initialCourseId = route.courseId,
                     initialActivityId = route.activityId,
-                    cacheStore = remember(accountId) { AppLmsCache(lmsContext, accountId.ifEmpty { null }) },
+                    cacheStore = remember(accountId) {
+                        StoreLmsCache(com.xjtu.toolbox.data.DataCache(lmsContext, accountId.ifEmpty { null }), Dispatchers.IO)
+                    },
                     showFirstUseHint = !hintPrefs.getBoolean("lms_hint_shown", false),
                     onFirstUseHintRead = { hintPrefs.edit().putBoolean("lms_hint_shown", true).apply() },
                     videoPlayer = AndroidVideoPlayerHost,

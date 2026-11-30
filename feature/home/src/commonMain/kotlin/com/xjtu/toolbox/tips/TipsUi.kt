@@ -58,8 +58,9 @@ private val PANEL_RADIUS = 18.dp
  * 今天没有该出的（关了、今天刚关过一条、全看完了）就什么都不画，连 [bottomGap] 也不留。
  */
 @Composable
-fun HomeTipPanel(onRoute: (AppRoute) -> Unit, bottomGap: Dp) {
-    val tip = remember(TipsStore.revision) { TipsStore.today() } ?: return
+fun HomeTipPanel(onRoute: (AppRoute) -> Unit, bottomGap: Dp, openableRouteIds: Set<String>? = null) {
+    // 记住的键要带上「这一端能打开哪些页面」：同一份组合里形态变了（Web 首页切模式）要重新筛
+    val tip = remember(TipsStore.revision, openableRouteIds) { TipsStore.today(openableRouteIds = openableRouteIds) } ?: return
     var expanded by remember(tip.id) { mutableStateOf(false) }
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
     Column {
@@ -131,7 +132,7 @@ private fun TipAction(text: String, primary: Boolean = true, onClick: () -> Unit
 
 /** 「小贴士与常见问题」：全部小贴士按类分组，顶上是首页开关。 */
 @Composable
-fun TipsScreen(onBack: () -> Unit, onRoute: (AppRoute) -> Unit) {
+fun TipsScreen(onBack: () -> Unit, onRoute: (AppRoute) -> Unit, openableRouteIds: Set<String>? = null) {
     val scrollBehavior = rememberCouiTopAppBarScrollBehavior()
     val glass = rememberPageGlass()
     val revision = TipsStore.revision
@@ -161,7 +162,7 @@ fun TipsScreen(onBack: () -> Unit, onRoute: (AppRoute) -> Unit) {
                 }
             }
             TipKind.entries.forEach { kind ->
-                val items = Tips.all.filter { it.kind == kind }
+                val items = Tips.all.filter { it.kind == kind && it.shownOn(openableRouteIds) }
                 if (items.isEmpty()) return@forEach
                 SmallTitle(kind.label)
                 CouiSettingsCard {

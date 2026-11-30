@@ -61,9 +61,11 @@ object ScheduleSourceRouter {
         termCode: String,
         manager: SessionManager?,
         userInitiated: Boolean = false,
+        /** 落盘副作用的账号门禁：后台补课表期间切了账号时，来源与调课记录不写进新账号。 */
+        isCurrent: () -> Boolean = { true },
     ): List<CourseItem> {
         val source = ScheduleSource.of()
-        if (source == ScheduleSource.JWXT || manager == null) return jwxtSchedule(jwxt, termCode)
+        if (source == ScheduleSource.JWXT || manager == null) return jwxtSchedule(jwxt, termCode, isCurrent)
 
         val alternative = try {
             withContext(Dispatchers.IO) {
@@ -88,15 +90,21 @@ object ScheduleSourceRouter {
         // 空列表也算没取到：整学期一节课都没有几乎只会是查错了学期，
         // 而教务对同一个学期真没课时也返回空，退过去不会把有课变成没课。
         val usable = alternative?.takeIf { it.courses.isNotEmpty() }
-        if (usable == null) return jwxtSchedule(jwxt, termCode)
-        remember(source)
-        rememberChanges(termCode, usable.changes)
+        if (usable == null) return jwxtSchedule(jwxt, termCode, isCurrent)
+        if (isCurrent()) {
+            remember(source)
+            rememberChanges(termCode, usable.changes)
+        }
         return usable.courses
     }
 
     /**
      * [term]（默认本学期）的课表、开学日期、考试表、教材缺哪样补哪样。装新包会清掉缓存，
      * 首页、屁岱、匹配交友不能等用户进日程页才有。教材要学号，[studentId] 为空就不补。
+     *
+     * [isCurrent] 在每次落盘前问一遍：后台补课表期间切了账号时，调用方传
+     * `{ AccountContext.activeAccountId == 发起时的账号 }`，这份（可能已经用新账号会话取到的）
+     * 结果就不会写进旧账号的缓存。
      */
     suspend fun ensureCached(
         cache: ScheduleCacheStore,
@@ -104,38 +112,55 @@ object ScheduleSourceRouter {
         manager: SessionManager?,
         term: String? = null,
         studentId: String? = null,
+        isCurrent: () -> Boolean = { true },
     ) {
-        val code = term ?: ScheduleCache.readCurrentTerm(cache)
-            ?: api.currentTerm().also { ScheduleCache.writeCurrentTerm(cache, it) }
+        val code = term ?: ScheduleCache.readCurrentTerm(cache) ?: api.currentTerm()
+        if (!isCurrent()) return
+        if (term == null && ScheduleCache.readCurrentTerm(cache) == null) ScheduleCache.writeCurrentTerm(cache, code)
+        if (!isCurrent()) return
         if (ScheduleCache.readTermList(cache).isEmpty()) ScheduleCache.writeTermList(cache, listOf(code))
         runCatching {
             if (ScheduleTermStore.read(cache).isEmpty()) api.termList()
-            ScheduleTermStore.merge(cache, api.termNames())
+            // 先取回来、确认还是同一个账号再合并
+            val names = api.termNames()
+            if (isCurrent()) ScheduleTermStore.merge(cache, names)
         }
-        val start = ScheduleCache.readStartDate(cache, code)
-            ?: api.termStartDate(code).also { ScheduleCache.writeStartDate(cache, code, it, api.termWeeksOf(code)) }
+        var start = ScheduleCache.readStartDate(cache, code)
+        if (start == null) {
+            val fetched = api.termStartDate(code)
+            val weeks = api.termWeeksOf(code)
+            if (!isCurrent()) return
+            ScheduleCache.writeStartDate(cache, code, fetched, weeks)
+            start = fetched
+        }
         if (ScheduleCache.readCourses(cache, code) == null) {
-            val fresh = getSchedule(api, code, manager)
+            val fresh = getSchedule(api, code, manager, isCurrent = isCurrent)
+            if (!isCurrent()) return
             ScheduleCache.writeRawCourses(cache, code, fresh)
             // 和日程页一样剔除节假日，否则它下次落地会误报「日程有更新」
             ScheduleCache.writeOptimizedCourses(cache, code, ScheduleCache.filterByHolidays(fresh, start, HolidayApi.peekCached(cache)))
         }
         // 考试、教材是附带的：拉不到不影响课表
         if (ScheduleCache.readExams(cache, code) == null) {
-            runCatching { ScheduleCache.writeExams(cache, code, api.examSchedule(code)) }
+            val exams = runCatching { api.examSchedule(code) }.getOrNull()
+            if (exams != null && isCurrent()) ScheduleCache.writeExams(cache, code, exams)
         }
         if (!studentId.isNullOrBlank() && ScheduleCache.readTextbooks(cache, code, Long.MAX_VALUE) == null) {
-            runCatching { ScheduleCache.writeTextbooks(cache, code, api.textbooks(studentId, code)) }
+            val books = runCatching { api.textbooks(studentId, code) }.getOrNull()
+            if (books != null && isCurrent()) ScheduleCache.writeTextbooks(cache, code, books)
         }
     }
 
     private suspend fun jwxtSchedule(
         jwxt: JwxtScheduleSource,
         termCode: String,
+        isCurrent: () -> Boolean = { true },
     ): List<CourseItem> {
         val result = withContext(Dispatchers.IO) { jwxt.schedule(termCode) }
-        remember(ScheduleSource.JWXT)
-        rememberChanges(termCode, result.changes)
+        if (isCurrent()) {
+            remember(ScheduleSource.JWXT)
+            rememberChanges(termCode, result.changes)
+        }
         return result.courses
     }
 
