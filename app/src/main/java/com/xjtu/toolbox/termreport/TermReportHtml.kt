@@ -459,14 +459,14 @@ private fun TermReport.projectSlide(p: ProjectStory): String = slide("关于岱�
         val after = p.releases.count { day(it.d) > d }
         // 安装日期按系统的首次安装时间，卸载重装会往后推，所以说「这一段」而不是「装上」
         note("heart", "你和它的这一段从 ${d.year} 年 ${d.md()}开始" + (then?.let { "，那时它还是 v${it.v}" } ?: "") +
-            (if (after > 0) "，之后又更新了 $after 个版本。" else "。"))
+            if (after > 0) "，之后又更新了 $after 个版本。" else "。")
     }
     if (p.stars.isNotEmpty()) {
         val dates = p.stars.map(::day)
         val marks = (listOf(1, 100, 500).filter { it < dates.size } + dates.size).distinct()
         starCurve(dates, born, maxOf(day(p.date), dates.last()), marks)
         val inTerm = dates.count { it in start..end }
-        note("star", "现在一共 ${dates.size} 颗星" + (if (inTerm > 0) "，其中 $inTerm 颗是这学期点的。" else "。"))
+        note("star", "现在一共 ${dates.size} 颗星" + if (inTerm > 0) "，其中 $inTerm 颗是这学期点的。" else "。")
     }
     note("user", "截至 ${day(p.date).md()}，${p.people} 位同学在 GitHub 上写过代码、提过问题或参与过讨论，" +
         "一共 ${p.commits} 次提交，${p.lateCommits} 次在凌晨。")
@@ -651,7 +651,7 @@ private class SlideBuilder {
         val large = if (span > 12) 1 else 0
         val ticks = (0 until 24).joinToString("") { h ->
             val (ax, ay) = pt(h.toFloat(), r + 10)
-            val (bx, by) = pt(h.toFloat(), r + (if (h % 6 == 0) 16 else 13))
+            val (bx, by) = pt(h.toFloat(), r + if (h % 6 == 0) 16 else 13)
             "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" class=\"tick${if (h % 6 == 0) " major" else ""}\"/>".format(ax, ay, bx, by)
         }
         val nums = listOf(0, 6, 12, 18).joinToString("") { h ->
@@ -743,7 +743,7 @@ private fun decor(seed: Int): String {
         // 只撒在左右两侧的窄边里，不压正文
         repeat(8) { i ->
             val x = if (i % 2 == 0) rnd.nextInt(1, 7) else rnd.nextInt(90, 96)
-            val y = (i / 2) * 25 + rnd.nextInt(2, 20)
+            val y = i / 2 * 25 + rnd.nextInt(2, 20)
             val size = rnd.nextInt(10, 20)
             val dur = rnd.nextInt(6, 13)
             val delay = rnd.nextDouble(0.0, 4.0)

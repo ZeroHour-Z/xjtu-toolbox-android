@@ -86,7 +86,7 @@ fun demoTermReport(): TermReport {
         daily = List(133) { i ->
             when {
                 i in 23..29 || i in 115..117 -> 0
-                i % 7 >= 5 -> (i * 7 % 5)
+                i % 7 >= 5 -> i * 7 % 5
                 else -> 6 + (i * 13 % 9) + if (i > 110) 8 else 0
             }
         },

@@ -175,44 +175,46 @@ internal class TermDataFill(private val context: Context, private val term: Know
                 cache.write(cardKey(term.code), txs)
                 FillState.DONE to "${txs.size} 笔"
             }
-            FITNESS -> {
-                val site = HeadlessSessions.site(LoginType.FITNESS) ?: return@withContext notLoggedIn()
-                val api = FitnessApi(site)
-                val years = orderedFitnessYears(api.years())
-                val matched = years.filter { matchesAcademicYear(it.name, term.code) }
-                var failed = false
-                val picked = matched.firstNotNullOfOrNull { y ->
-                    val score = try {
-                        api.score(y.yearNum)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        failed = true
-                        null
-                    }
-                    score?.takeIf { it.hasResults() }?.let { y.name to it }
-                }
-                if (picked == null) {
-                    // 网络失败 / 超时不能当成「这学年没有体测成绩」：UNAVAILABLE 会被记进
-                    // `unavailableStore`，这一项之后就不再重试了（成绩晚些发布也一样要能再拉）
-                    return@withContext if (failed) {
-                        FillState.FAILED to "体测成绩拉取失败，稍后重试"
-                    } else {
-                        FillState.SKIPPED to "这学年暂未查到体测成绩"
-                    }
-                }
-                val stat = fitnessHomeStat(picked.first, picked.second)
-                val summary = listOfNotNull(stat.value.ifBlank { null }, stat.detail?.ifBlank { null }).joinToString(" · ")
-                if (summary.isNotBlank()) cache.write(fitnessKey(term.code), summary)
-                // 若刚好是最新的有成绩学年，顺手更新首页摘要
-                if (years.firstOrNull()?.name == picked.first) {
-                    HomeStats.push(context, AppRoute.Fitness, stat.value, stat.detail, account, stat.lines)
-                    HomeStats.markFetched(context, AppRoute.Fitness, account)
-                }
-                FillState.DONE to picked.first
-            }
+            FITNESS -> fetchFitness()
             else -> FillState.SKIPPED to ""
         }
+    }
+
+    private suspend fun fetchFitness(): Pair<FillState, String> {
+        val site = HeadlessSessions.site(LoginType.FITNESS) ?: return notLoggedIn()
+        val api = FitnessApi(site)
+        val years = orderedFitnessYears(api.years())
+        val matched = years.filter { matchesAcademicYear(it.name, term.code) }
+        var failed = false
+        val picked = matched.firstNotNullOfOrNull { y ->
+            val score = try {
+                api.score(y.yearNum)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+                null
+            }
+            score?.takeIf { it.hasResults() }?.let { y.name to it }
+        }
+        if (picked == null) {
+            // 网络失败 / 超时不能当成「这学年没有体测成绩」：UNAVAILABLE 会被记进
+            // `unavailableStore`，这一项之后就不再重试了（成绩晚些发布也一样要能再拉）
+            return if (failed) {
+                FillState.FAILED to "体测成绩拉取失败，稍后重试"
+            } else {
+                FillState.SKIPPED to "这学年暂未查到体测成绩"
+            }
+        }
+        val stat = fitnessHomeStat(picked.first, picked.second)
+        val summary = listOfNotNull(stat.value.ifBlank { null }, stat.detail?.ifBlank { null }).joinToString(" · ")
+        if (summary.isNotBlank()) cache.write(fitnessKey(term.code), summary)
+        // 若刚好是最新的有成绩学年，顺手更新首页摘要
+        if (years.firstOrNull()?.name == picked.first) {
+            HomeStats.push(context, AppRoute.Fitness, stat.value, stat.detail, account, stat.lines)
+            HomeStats.markFetched(context, AppRoute.Fitness, account)
+        }
+        return FillState.DONE to picked.first
     }
 
     private fun notLoggedIn() = FillState.SKIPPED to "没登录或需要验证，先用本机已有的"
