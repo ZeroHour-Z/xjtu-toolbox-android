@@ -49,7 +49,10 @@ private fun unavailableKey(account: String?, code: String, key: String) = "${acc
 
 /** 这学期确认拿不到的几块（按 [TermDataFill] 的 key）。 */
 internal fun unavailableBlocks(account: String?, code: String): Set<String> =
-    TermDataFill.KEYS.filterTo(HashSet()) { unavailableStore.getString(unavailableKey(account, code, it)) != null }
+    TermDataFill.KEYS.filterTo(HashSet()) { key ->
+        // 兼容旧版误记为永久不可用的体测结果。
+        key != TermDataFill.FITNESS && unavailableStore.getString(unavailableKey(account, code, key)) != null
+    }
 
 /** 总结里「还没读到 X」的 X → 补齐步骤的 key。 */
 internal val MISSING_LABEL_KEYS = mapOf(
@@ -195,7 +198,7 @@ internal class TermDataFill(private val context: Context, private val term: Know
                     return@withContext if (failed) {
                         FillState.FAILED to "体测成绩拉取失败，稍后重试"
                     } else {
-                        FillState.UNAVAILABLE to "这学年没有体测成绩"
+                        FillState.SKIPPED to "这学年暂未查到体测成绩"
                     }
                 }
                 val stat = fitnessHomeStat(picked.first, picked.second)
