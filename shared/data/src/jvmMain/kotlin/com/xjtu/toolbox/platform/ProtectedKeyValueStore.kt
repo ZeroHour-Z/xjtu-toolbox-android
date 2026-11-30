@@ -2,11 +2,16 @@ package com.xjtu.toolbox.platform
 
 import java.util.Base64
 
-/** 给任意 [KeyValueStore] 套一层凭据保护：写下去的值先交给 [SecretProtector] 保护，读回来的值再解开。 */
+/**
+ * 给任意 [KeyValueStore] 套一层凭据保护：写下去的值先交给 [SecretProtector] 保护，读回来的值再解开。
+ *
+ * 解不开默认抛；[unreadableAsMissing] 时当作没有，给重新登录就能再得到的会话数据用。
+ */
 internal class ProtectedKeyValueStore(
     private val delegate: KeyValueStore,
     private val protector: SecretProtector?,
     private val protectedKeys: Set<String>? = null,
+    private val unreadableAsMissing: Boolean = false,
 ) : KeyValueStore {
 
     private fun protects(key: String) = protectedKeys == null || key in protectedKeys
@@ -18,8 +23,22 @@ internal class ProtectedKeyValueStore(
         if (!stored.startsWith(ENVELOPE_PREFIX)) putString(key, stored)
     }
 
-    override fun getString(key: String): String? =
-        delegate.getString(key)?.let { if (protects(key)) open(it) else it }
+    /** 把现有的旧明文全部转成密文。 */
+    internal fun migratePlaintext() = delegate.keys().forEach { migratePlaintext(it) }
+
+    override fun getString(key: String): String? {
+        val stored = delegate.getString(key) ?: return null
+        if (!protects(key)) return stored
+        return try {
+            open(stored)
+        } catch (e: SecretProtectionException) {
+            if (!unreadableAsMissing) throw e
+            Log.w("SecureStore", "「$key」解不开，按没有处理", e)
+            null
+        }
+    }
+
+    override fun keys(): Set<String> = delegate.keys()
 
     override fun putString(key: String, value: String?) = synchronized(delegate) {
         delegate.putString(key, value?.let { if (protects(key)) seal(it) else it })

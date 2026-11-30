@@ -1,6 +1,8 @@
 package com.xjtu.toolbox.platform
 
+import com.xjtu.toolbox.account.AccountStore
 import java.io.File
+
 /** 桌面端的安全存储落点。 */
 @Volatile
 var dataRootOverride: File? = null
@@ -15,13 +17,23 @@ fun dataRootDir(): File = dataRoot()
 // 桌面没有 Android 旧明文文件迁移步骤，legacyFallbackName 不使用。
 actual fun secureKeyValueStore(name: String, legacyFallbackName: String?): KeyValueStore {
     val raw = jvmFileKeyValueStore(File(dataRoot(), "$name.properties"))
-    if (name != com.xjtu.toolbox.account.AccountStore.FILE_NAME) return raw
-    return ProtectedKeyValueStore(raw, secretProtectorForPlatform(), setOf("accounts")).apply {
-        // 加密失败时保留明文，下次打开再试；不因此打不开账号表
-        runCatching { migratePlaintext("accounts") }
-            .onFailure { Log.w("SecureStore", "账号表明文转密文失败", it) }
+    val store = when {
+        name == AccountStore.FILE_NAME -> ProtectedKeyValueStore(raw, secretProtectorForPlatform(), setOf("accounts"))
+        isSessionStore(name) -> ProtectedKeyValueStore(raw, secretProtectorForPlatform(), unreadableAsMissing = true)
+        else -> return raw
     }
+    // 加密失败时保留明文，下次打开再试；不因此打不开存储
+    runCatching { store.migratePlaintext() }
+        .onFailure { Log.w("SecureStore", "$name 明文转密文失败", it) }
+    return store
 }
+
+private val sessionStores = setOf("xjtu_cookies", "github_community", "serve")
+private val sessionStorePrefixes = listOf("cookies_", "sites_")
+
+/** 存会话凭据的存储：cookie、站点快照、GitHub 登录态、serve 访问令牌。其余是缓存与设置，不加密。 */
+internal fun isSessionStore(name: String): Boolean =
+    name in sessionStores || sessionStorePrefixes.any(name::startsWith)
 
 actual fun wipeSecureStore(name: String) =
     wipeJvmFileKeyValueStore(File(dataRoot(), "$name.properties"))
