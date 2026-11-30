@@ -25,14 +25,11 @@ concurrency:
 
 jobs:
   commands:
-    uses: xjtu-dzhz/automation/.github/workflows/discussion-commands.yml@fc8befff41b3419c1fab88204b88468fd8531e66
+    uses: xjtu-dzhz/automation/.github/workflows/discussion-commands.yml@54064647674fcb0248d8430b39f2e2e3d8a47e3d
     with:
-      ref: fc8befff41b3419c1fab88204b88468fd8531e66
+      ref: 54064647674fcb0248d8430b39f2e2e3d8a47e3d
       feedback_base_url: ${{ vars.FEEDBACK_BASE_URL || 'https://api.dzhz.top/feedback' }}
-      feedback_category: ${{ vars.FEEDBACK_CATEGORY || '用户反馈' }}
-      announce_category: ${{ vars.ANNOUNCE_CATEGORY || 'announcements' }}
       market_repo: ${{ vars.MARKET_REPO || 'xjtu-dzhz/dzhz-server' }}
-      plugin_category: ${{ vars.PLUGIN_CATEGORY || 'plugin-release' }}
     secrets:
       FEEDBACK_ADMIN_TOKEN: ${{ secrets.FEEDBACK_ADMIN_TOKEN }}
       # /update-market 写 dzhz-server 的索引：fine-grained PAT，只要 Contents 读写

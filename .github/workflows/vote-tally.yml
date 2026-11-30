@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   tally:
-    uses: xjtu-dzhz/automation/.github/workflows/vote-tally.yml@fc8befff41b3419c1fab88204b88468fd8531e66
+    uses: xjtu-dzhz/automation/.github/workflows/vote-tally.yml@54064647674fcb0248d8430b39f2e2e3d8a47e3d
     with:
-      ref: fc8befff41b3419c1fab88204b88468fd8531e66
+      ref: 54064647674fcb0248d8430b39f2e2e3d8a47e3d
       comment_id: ${{ github.event.inputs.comment_id || '' }}
