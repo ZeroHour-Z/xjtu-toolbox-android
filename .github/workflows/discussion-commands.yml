@@ -25,9 +25,9 @@ concurrency:
 
 jobs:
   commands:
-    uses: xjtu-dzhz/automation/.github/workflows/discussion-commands.yml@e12ca8e807663865ace8461b830f071e65bc8d12
+    uses: xjtu-dzhz/automation/.github/workflows/discussion-commands.yml@b4690bbff8205cc48f1c6e5e00896519769b5de4
     with:
-      ref: e12ca8e807663865ace8461b830f071e65bc8d12
+      ref: b4690bbff8205cc48f1c6e5e00896519769b5de4
       feedback_base_url: ${{ vars.FEEDBACK_BASE_URL || 'https://api.dzhz.top/feedback' }}
       market_repo: ${{ vars.MARKET_REPO || 'xjtu-dzhz/dzhz-server' }}
       market_r2_account_id: ${{ vars.MARKET_R2_ACCOUNT_ID }}
